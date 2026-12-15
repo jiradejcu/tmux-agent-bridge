@@ -24,6 +24,7 @@ const cfg = {
   session: process.env.TMUX_SESSION || 'agent',
   chromeUrl: process.env.CHROME_URL || 'http://127.0.0.1:9222',
   pollMs: Number(process.env.POLL_MS || 700),
+  bgPollMs: Number(process.env.BG_POLL_MS || 2000),
   idleMs: Number(process.env.IDLE_MS || 6000),
   historyLines: Number(process.env.HISTORY_LINES || 400),
   ntfyUrl: process.env.NTFY_URL || '', // e.g. https://ntfy.sh/my-secret-topic
@@ -36,6 +37,7 @@ const cfg = {
       String.raw`\(y/n\)|\[y/N\]|\[Y/n\]|Do you want|proceed\?|Continue\?|Allow |Press Enter|❯\s*1\.|Esc to cancel|waiting for (your )?input`,
     'i'
   ),
+  shellPrompt: new RegExp(process.env.SHELL_PROMPT_REGEX || String.raw`[$#%]\s*$`),
   name: process.env.MACHINE_NAME || (await run('hostname')).stdout.trim(),
 };
 
@@ -44,7 +46,9 @@ if (!cfg.token) {
 }
 
 // ---------- tmux ----------
-const tmux = (...args) => run('tmux', args, { maxBuffer: 16 * 1024 * 1024 });
+// TMUX_SOCKET lets one machine run several isolated bridges (tmux -L <name>)
+const tmuxSock = process.env.TMUX_SOCKET ? ['-L', process.env.TMUX_SOCKET] : [];
+const tmux = (...args) => run('tmux', [...tmuxSock, ...args], { maxBuffer: 16 * 1024 * 1024 });
 
 // keys the phone is allowed to send as tmux key names
 const ALLOWED_KEYS = new Set([
@@ -109,19 +113,30 @@ async function notify(title, body) {
 }
 
 // ---------- pane watchers ----------
-// One watcher per tmux target. The default session's first window is always
-// watched (so notifications work while your phone is closed); others only
-// while someone is looking at them.
+// Every tmux window on the machine is watched, so the app's home screen can show
+// all agents and notifications fire for any of them. Windows someone is looking at
+// are polled fast; the rest slowly.
+const clients = new Set(); // every connected phone/browser
+const lastLine = (text) => (text.split('\n').filter((l) => l.trim()).pop() || '').trim().slice(0, 160);
+
 class Watcher {
-  constructor(target, pinned = false) {
+  constructor(target) {
     this.target = target;
-    this.pinned = pinned;
     this.subs = new Set();
     this.text = '';
     this.status = 'unknown';
     this.lastChange = Date.now();
-    this.timer = setInterval(() => this.tick().catch(() => {}), cfg.pollMs);
-    this.tick().catch(() => {});
+    this.dead = false;
+    this.loop();
+  }
+  async loop() {
+    if (this.dead) return;
+    await this.tick().catch(() => {});
+    if (!this.dead) this.timer = setTimeout(() => this.loop(), this.subs.size ? cfg.pollMs : cfg.bgPollMs);
+  }
+  stop() {
+    this.dead = true;
+    clearTimeout(this.timer);
   }
   async tick() {
     let text;
@@ -133,16 +148,22 @@ class Watcher {
     }
     const now = Date.now();
     if (text !== this.text) {
+      const first = this.status === 'unknown';
       this.text = text;
       this.lastChange = now;
       this.broadcast({ type: 'pane', target: this.target, text });
-      this.setStatus('working');
-      return;
+      // the very first capture isn't "activity"
+      if (!first) this.setStatus('working');
+      overviewSoon();
+      if (!first) return;
     }
-    if (now - this.lastChange >= cfg.idleMs) {
+    if (now - this.lastChange >= cfg.idleMs || this.status === 'unknown') {
       // only the last few non-blank lines: a prompt that already scrolled up is answered
-      const tail = text.split('\n').filter((l) => l.trim()).slice(-6).join('\n');
-      this.setStatus(cfg.waitRegex.test(tail) ? 'waiting' : 'idle');
+      const lines = text.split('\n').filter((l) => l.trim());
+      const tail = lines.slice(-6).join('\n');
+      // back at a shell prompt = the question was answered and the program exited
+      const atShell = cfg.shellPrompt.test(lines.at(-1) || '');
+      this.setStatus(!atShell && cfg.waitRegex.test(tail) ? 'waiting' : 'idle');
     }
   }
   setStatus(s) {
@@ -150,6 +171,7 @@ class Watcher {
     const prev = this.status;
     this.status = s;
     this.broadcast({ type: 'status', target: this.target, status: s });
+    overviewSoon(true);
     if (prev === 'working' && (s === 'waiting' || (s === 'idle' && cfg.notifyIdle))) {
       const tail = this.text.split('\n').filter((l) => l.trim()).slice(-4).join('\n');
       notify(`${cfg.name} ${this.target}: ${s === 'waiting' ? 'needs you' : 'idle'}`, tail || s);
@@ -159,22 +181,48 @@ class Watcher {
     const data = JSON.stringify(msg);
     for (const ws of this.subs) if (ws.readyState === 1) ws.send(data);
   }
-  unsubscribe(ws) {
-    this.subs.delete(ws);
-    if (!this.pinned && this.subs.size === 0) {
-      clearInterval(this.timer);
-      watchers.delete(this.target);
-    }
-  }
 }
 const watchers = new Map();
-function watcher(target, pinned = false) {
-  let w = watchers.get(target);
-  if (!w) {
-    w = new Watcher(target, pinned);
-    watchers.set(target, w);
+let targetList = [];
+
+async function syncTargets() {
+  const list = await listTargets();
+  const ids = new Set(list.map((t) => t.id));
+  let changed = list.length !== targetList.length || list.some((t, i) => JSON.stringify(t) !== JSON.stringify(targetList[i]));
+  for (const t of list) if (!watchers.has(t.id)) watchers.set(t.id, new Watcher(t.id));
+  for (const [id, w] of watchers) {
+    if (!ids.has(id)) {
+      w.stop();
+      watchers.delete(id);
+      changed = true;
+    }
   }
-  return w;
+  targetList = list;
+  if (changed) overviewSoon(true);
+}
+
+function overview() {
+  return {
+    type: 'overview',
+    name: cfg.name,
+    targets: targetList.map((t) => {
+      const w = watchers.get(t.id);
+      return { ...t, status: w?.status || 'unknown', last: w ? lastLine(w.text) : '' };
+    }),
+  };
+}
+// coalesce: status changes go out within 150ms, plain output changes at most once a second
+let ovTimer = null, ovUrgent = false;
+function overviewSoon(urgent = false) {
+  if (!clients.size) return;
+  if (urgent && !ovUrgent && ovTimer) { clearTimeout(ovTimer); ovTimer = null; }
+  ovUrgent ||= urgent;
+  if (ovTimer) return;
+  ovTimer = setTimeout(() => {
+    ovTimer = null; ovUrgent = false;
+    const data = JSON.stringify(overview());
+    for (const ws of clients) if (ws.readyState === 1) ws.send(data);
+  }, urgent ? 150 : 1000);
 }
 
 // ---------- Chrome screencast ----------
@@ -349,7 +397,7 @@ class Browser {
 const chrome = new Browser();
 
 // ---------- HTTP (static UI) ----------
-const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.json': 'application/json', '.webmanifest': 'application/manifest+json' };
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.png': 'image/png' };
 const publicDir = path.join(__dirname, 'public');
 
 const server = http.createServer((req, res) => {
@@ -386,24 +434,32 @@ server.on('upgrade', (req, socket, head) => {
   wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws));
 });
 
-wss.on('connection', async (ws) => {
-  let current = null; // Watcher
+wss.on('connection', (ws) => {
+  let current = null; // Watcher this client is looking at
   const reply = (m) => ws.readyState === 1 && ws.send(JSON.stringify(m));
   const fail = (e) => reply({ type: 'error', message: e.message || String(e) });
+  clients.add(ws);
+  ws.isAlive = true;
+  ws.on('pong', () => (ws.isAlive = true));
 
+  const unsubscribe = () => {
+    current?.subs.delete(ws);
+    current = null;
+  };
   const subscribe = async (target) => {
     if (!validTarget(target)) throw new Error('bad target');
-    if (current) current.unsubscribe(ws);
-    current = watcher(target);
-    current.subs.add(ws);
-    reply({ type: 'pane', target, text: current.text || (await capture(target).catch(() => '')) });
-    reply({ type: 'status', target, status: current.status });
+    if (!watchers.has(target)) await syncTargets();
+    const w = watchers.get(target);
+    if (!w) throw new Error(`no tmux window ${target}`);
+    unsubscribe();
+    current = w;
+    w.subs.add(ws);
+    reply({ type: 'pane', target, text: w.text || (await capture(target).catch(() => '')) });
+    reply({ type: 'status', target, status: w.status });
   };
 
-  const targets = await listTargets();
-  reply({ type: 'hello', name: cfg.name, targets, session: cfg.session });
-  const first = targets.find((t) => t.id.startsWith(`${cfg.session}:`)) || targets[0];
-  if (first) await subscribe(first.id).catch(fail);
+  reply({ type: 'hello', name: cfg.name, session: cfg.session, agentCmd: !!process.env.AGENT_CMD });
+  reply(overview());
 
   ws.on('message', async (raw) => {
     let m;
@@ -415,22 +471,31 @@ wss.on('connection', async (ws) => {
     try {
       switch (m.type) {
         case 'subscribe': await subscribe(m.target); break;
-        case 'targets': reply({ type: 'targets', targets: await listTargets() }); break;
+        case 'unsubscribe': unsubscribe(); break;
+        case 'overview': await syncTargets(); reply(overview()); break;
         case 'send':
-          if (!current) throw new Error('no tmux target');
+          if (!current) throw new Error('open an agent first');
           await sendText(current.target, String(m.text ?? ''), m.enter !== false);
           break;
         case 'key':
-          if (!current) throw new Error('no tmux target');
+          if (!current) throw new Error('open an agent first');
           await sendKey(current.target, m.key);
           break;
         case 'newwindow': {
           const name = String(m.name || 'agent').replace(/[^\w.-]/g, '').slice(0, 30) || 'agent';
-          await tmux('new-window', '-t', `${cfg.session}:`, '-n', name);
-          const ts = await listTargets();
-          reply({ type: 'targets', targets: ts });
-          const t = ts.filter((x) => x.id.startsWith(`${cfg.session}:`)).pop();
-          if (t) await subscribe(t.id);
+          const dir = process.env.AGENT_DIR || process.env.HOME || '/';
+          const { stdout } = await tmux('new-window', '-P', '-F', '#{session_name}:#{window_index}', '-t', `${cfg.session}:`, '-n', name, '-c', dir);
+          const id = stdout.trim();
+          if (m.startAgent && process.env.AGENT_CMD) await sendText(id, process.env.AGENT_CMD, true);
+          await syncTargets();
+          await subscribe(id);
+          break;
+        }
+        case 'killwindow': {
+          if (!validTarget(m.target)) throw new Error('bad target');
+          await tmux('kill-window', '-t', m.target);
+          if (current?.target === m.target) unsubscribe();
+          await syncTargets();
           break;
         }
         case 'browser':
@@ -446,15 +511,25 @@ wss.on('connection', async (ws) => {
   });
 
   ws.on('close', () => {
-    current?.unsubscribe(ws);
+    clients.delete(ws);
+    unsubscribe();
     chrome.removeViewer(ws);
   });
 });
 
+// keep connections alive through proxies (tailscale serve) and drop dead phones
+setInterval(() => {
+  for (const ws of clients) {
+    if (!ws.isAlive) { ws.terminate(); continue; }
+    ws.isAlive = false;
+    ws.ping();
+  }
+}, 25000);
+
 // ---------- start ----------
 await ensureSession();
-const pinned = (await listTargets()).find((t) => t.id.startsWith(`${cfg.session}:`));
-if (pinned) watcher(pinned.id, true);
+await syncTargets();
+setInterval(() => syncTargets().catch(() => {}), 3000);
 
 server.listen(cfg.port, cfg.host, () => {
   console.log(`[bridge] ${cfg.name} listening on http://${cfg.host}:${cfg.port}  (tmux session "${cfg.session}", chrome ${cfg.chromeUrl})`);

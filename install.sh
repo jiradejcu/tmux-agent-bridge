@@ -185,8 +185,10 @@ fi
 
 echo
 say "Done."
-echo "  Open on your phone:  $URL/#token=$TOKEN"
-echo "  (the token is saved in the page after the first visit; config: $CONF)"
+echo "  Link for the phone app:  $URL/#token=$TOKEN"
+echo "    - first machine: open it on your phone, then Add to Home Screen"
+echo "    - other machines: in the app tap '＋ Machine' and paste it"
+echo "  Config: $CONF"
 [ "$TS_SERVE" = 0 ] && echo "  To reach it from your phone, run:  ./install.sh --tailscale-serve   (or: sudo tailscale serve --bg $PORT)"
 echo "  Attach from a terminal any time:  tmux attach -t ${TMUX_SESSION:-agent}"
 echo "  Logs:  journalctl --user -u tab-bridge -f"

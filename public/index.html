@@ -4,74 +4,120 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
   <meta name="theme-color" content="#0f1115">
+  <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Agents">
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icon.svg">
-  <title>Agent</title>
+  <link rel="apple-touch-icon" href="icon-192.png">
+  <title>Agents</title>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <header>
-    <select id="target" aria-label="tmux window"></select>
-    <span id="status" class="pill">…</span>
-    <span class="spacer"></span>
-    <button id="toggleBrowser" class="ghost" aria-pressed="false" title="Show browser">Browser</button>
-    <button id="menuBtn" class="ghost" aria-label="Menu">⋯</button>
-  </header>
-
-  <div id="menu" hidden>
-    <button data-act="newwindow">New tmux window</button>
-    <button data-act="wrap">Toggle line wrap</button>
-    <button data-act="font+">Text bigger</button>
-    <button data-act="font-">Text smaller</button>
-    <button data-act="logout">Forget token</button>
+  <!-- ============ HOME: all machines, all agents ============ -->
+  <div id="home" class="view">
+    <header>
+      <h1>Agents</h1>
+      <span class="spacer"></span>
+      <button id="addMachineBtn" class="ghost">＋ Machine</button>
+      <button class="ghost menuBtn" data-menu="homeMenu" aria-label="Menu">⋯</button>
+    </header>
+    <div id="homeMenu" class="menu" hidden>
+      <button data-act="notify">Enable notifications</button>
+      <button data-act="refresh">Refresh all</button>
+    </div>
+    <main id="homeList"></main>
   </div>
 
-  <section id="browser" hidden>
-    <div class="bbar">
-      <button data-b="back" aria-label="Back">‹</button>
-      <button data-b="reload" aria-label="Reload">↻</button>
-      <form id="urlForm"><input id="url" inputmode="url" autocapitalize="off" autocomplete="off" spellcheck="false" placeholder="URL or search"></form>
-      <select id="tabs" aria-label="Tabs"></select>
-      <button data-b="newtab" aria-label="New tab">＋</button>
-      <button id="fullBtn" aria-label="Expand">⤢</button>
+  <!-- ============ SESSION: one agent ============ -->
+  <div id="session" class="view" hidden>
+    <header>
+      <button id="backBtn" class="ghost" aria-label="All agents">‹</button>
+      <div class="titles">
+        <div id="sMachine" class="sub"></div>
+        <select id="target" aria-label="tmux window"></select>
+      </div>
+      <span id="status" class="pill">…</span>
+      <span class="spacer"></span>
+      <button id="toggleBrowser" class="ghost" aria-pressed="false">Browser</button>
+      <button class="ghost menuBtn" data-menu="sessMenu" aria-label="Menu">⋯</button>
+    </header>
+    <div id="sessMenu" class="menu" hidden>
+      <button data-act="newwindow">New window</button>
+      <button data-act="newagent">New window + start agent</button>
+      <button data-act="killwindow" class="danger">Close this window</button>
+      <button data-act="wrap">Toggle line wrap</button>
+      <button data-act="font+">Text bigger</button>
+      <button data-act="font-">Text smaller</button>
     </div>
-    <div id="screenWrap">
-      <canvas id="screen"></canvas>
-      <div id="screenMsg">Connecting to Chrome…</div>
-    </div>
-    <form id="btypeForm" class="btype">
-      <input id="btype" placeholder="Type into page…" autocomplete="off" autocapitalize="off">
-      <button type="submit">Type</button>
-      <button type="button" data-bk="Enter">⏎</button>
-      <button type="button" data-bk="Backspace">⌫</button>
-      <button type="button" data-bk="Tab">⇥</button>
-    </form>
-  </section>
 
-  <main id="term" class="wrap"></main>
+    <section id="browser" hidden>
+      <div class="bbar">
+        <button data-b="back" aria-label="Back">‹</button>
+        <button data-b="reload" aria-label="Reload">↻</button>
+        <form id="urlForm"><input id="url" inputmode="url" autocapitalize="off" autocomplete="off" spellcheck="false" placeholder="URL or search"></form>
+        <select id="tabs" aria-label="Tabs"></select>
+        <button data-b="newtab" aria-label="New tab">＋</button>
+        <button id="fullBtn" aria-label="Expand">⤢</button>
+      </div>
+      <div id="screenWrap">
+        <canvas id="screen"></canvas>
+        <div id="screenMsg">Connecting to Chrome…</div>
+      </div>
+      <form id="btypeForm" class="btype">
+        <input id="btype" placeholder="Type into page…" autocomplete="off" autocapitalize="off">
+        <button type="submit">Type</button>
+        <button type="button" data-bk="Enter">⏎</button>
+        <button type="button" data-bk="Backspace">⌫</button>
+        <button type="button" data-bk="Tab">⇥</button>
+      </form>
+    </section>
 
-  <footer>
-    <div class="keys">
-      <button data-k="Enter">⏎</button>
-      <button data-k="Escape">Esc</button>
-      <button data-k="y">y</button>
-      <button data-k="n">n</button>
-      <button data-k="1">1</button>
-      <button data-k="2">2</button>
-      <button data-k="3">3</button>
-      <button data-k="Up">↑</button>
-      <button data-k="Down">↓</button>
-      <button data-k="Tab">Tab</button>
-      <button data-k="BTab">⇧Tab</button>
-      <button data-k="C-c" class="danger">^C</button>
-      <button data-k="C-d">^D</button>
-    </div>
-    <form id="chat">
-      <textarea id="msg" rows="1" placeholder="Message the agent…" enterkeyhint="send"></textarea>
-      <button type="submit" id="sendBtn">Send</button>
+    <main id="term" class="wrap"></main>
+
+    <footer>
+      <div class="keys">
+        <button data-k="Enter">⏎</button>
+        <button data-k="Escape">Esc</button>
+        <button data-k="y">y</button>
+        <button data-k="n">n</button>
+        <button data-k="1">1</button>
+        <button data-k="2">2</button>
+        <button data-k="3">3</button>
+        <button data-k="Up">↑</button>
+        <button data-k="Down">↓</button>
+        <button data-k="Tab">Tab</button>
+        <button data-k="BTab">⇧Tab</button>
+        <button data-k="C-c" class="danger">^C</button>
+        <button data-k="C-d">^D</button>
+      </div>
+      <form id="chat">
+        <textarea id="msg" rows="1" placeholder="Message the agent…" enterkeyhint="send"></textarea>
+        <button type="submit" id="sendBtn">Send</button>
+      </form>
+    </footer>
+  </div>
+
+  <!-- ============ add / edit machine ============ -->
+  <dialog id="machineDlg">
+    <form method="dialog" id="machineForm">
+      <h2 id="mdTitle">Add machine</h2>
+      <label>Link printed by install.sh
+        <input id="mdLink" placeholder="https://box.tailnet.ts.net/#token=…" autocapitalize="off" autocomplete="off" spellcheck="false">
+      </label>
+      <div class="or">or</div>
+      <label>Bridge URL <input id="mdUrl" placeholder="https://box.tailnet.ts.net" autocapitalize="off" spellcheck="false"></label>
+      <label>Token <input id="mdToken" autocapitalize="off" autocomplete="off" spellcheck="false"></label>
+      <label>Name (optional) <input id="mdName" placeholder="from the machine's hostname"></label>
+      <div class="row">
+        <button value="delete" id="mdDelete" class="danger" type="submit">Remove</button>
+        <span class="spacer"></span>
+        <button value="cancel" type="submit" formnovalidate>Cancel</button>
+        <button value="save" type="submit" class="primary">Save</button>
+      </div>
     </form>
-  </footer>
+  </dialog>
 
   <div id="toast" hidden></div>
   <script src="app.js"></script>

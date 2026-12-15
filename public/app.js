@@ -1,32 +1,15 @@
-// tmux-agent-bridge phone UI (no build step, no dependencies)
+// tmux-agent-bridge PWA: one app, many machines, many agents. No build step.
 (() => {
   const $ = (s) => document.querySelector(s);
+  const el = (tag, props = {}, ...kids) => {
+    const e = Object.assign(document.createElement(tag), props);
+    for (const k of kids) if (k != null) e.append(k);
+    return e;
+  };
   const store = {
     get(k, d) { try { const v = localStorage.getItem(k); return v === null ? d : JSON.parse(v); } catch { return d; } },
     set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} },
-    del(k) { try { localStorage.removeItem(k); } catch {} },
   };
-
-  // ---- token: #token=... in the URL once, then remembered ----
-  const hash = new URLSearchParams(location.hash.slice(1));
-  if (hash.get('token')) {
-    store.set('token', hash.get('token'));
-    history.replaceState(null, '', location.pathname);
-  }
-  let token = store.get('token', '');
-
-  const term = $('#term'), statusEl = $('#status'), targetSel = $('#target');
-  const canvas = $('#screen'), ctx = canvas.getContext('2d'), screenMsg = $('#screenMsg');
-  let ws, retry = 0, opened = false, failsBeforeOpen = 0;
-  let currentTarget = null;
-  let browserOn = store.get('browserOn', false);
-
-  // ---- prefs ----
-  let font = store.get('font', 12);
-  const applyFont = () => document.documentElement.style.setProperty('--font', `${font}px`);
-  applyFont();
-  if (!store.get('wrap', true)) term.classList.remove('wrap');
-
   function toast(text, ms = 2500) {
     const t = $('#toast');
     t.textContent = text;
@@ -34,122 +17,428 @@
     clearTimeout(toast.timer);
     toast.timer = setTimeout(() => (t.hidden = true), ms);
   }
-  const send = (m) => ws && ws.readyState === 1 ? (ws.send(JSON.stringify(m)), true) : (toast('Not connected'), false);
+  const STATUS_LABEL = { working: 'working', waiting: 'needs you', idle: 'idle', gone: 'gone', offline: 'offline', unknown: '…' };
+  const RANK = { waiting: 0, working: 1, idle: 2, unknown: 3, gone: 4 };
+
+  // ---------- machines ----------
+  // { id, name, url, token }  (url = origin of that machine's bridge)
+  let machines = store.get('machines', []);
+  const saveMachines = () => store.set('machines', machines.map(({ id, name, url, token }) => ({ id, name, url, token })));
+  const newId = () => Math.random().toString(36).slice(2, 10);
+
+  function parseLink(link) {
+    try {
+      const u = new URL(link.trim());
+      const p = new URLSearchParams(u.hash.slice(1));
+      return { url: u.origin, token: p.get('token') || u.searchParams.get('token') || '' };
+    } catch {
+      return null;
+    }
+  }
+  function upsertMachine({ url, token, name }) {
+    url = url.replace(/\/+$/, '');
+    let m = machines.find((x) => x.url === url);
+    if (m) {
+      if (token) m.token = token;
+      if (name) m.name = name;
+    } else {
+      m = { id: newId(), url, token, name: name || '' };
+      machines.push(m);
+    }
+    saveMachines();
+    return m;
+  }
+
+  // Opening a bridge link (…/#token=…) adds that machine.
+  {
+    const h = new URLSearchParams(location.hash.slice(1));
+    if (h.get('token')) upsertMachine({ url: location.origin, token: h.get('token') });
+    if (h.get('token')) history.replaceState(null, '', location.pathname);
+  }
+
+  // ---------- one live connection per machine ----------
+  class Conn {
+    constructor(m) {
+      this.m = m;
+      this.targets = [];
+      this.state = 'connecting';
+      this.retry = 0;
+      this.connect();
+    }
+    connect() {
+      if (this.closed) return;
+      this.state = 'connecting';
+      const wsUrl = `${this.m.url.replace(/^http/, 'ws')}/ws?token=${encodeURIComponent(this.m.token || '')}`;
+      let ws;
+      try {
+        ws = this.ws = new WebSocket(wsUrl);
+      } catch (e) {
+        this.state = 'offline';
+        this.error = e.message;
+        renderHome();
+        return;
+      }
+      ws.onopen = () => {
+        this.state = 'online'; this.retry = 0; this.error = '';
+        renderHome();
+        if (view.conn === this) view.attach();
+      };
+      ws.onmessage = (e) => this.handle(JSON.parse(e.data));
+      ws.onclose = () => {
+        if (this.ws !== ws) return;
+        this.state = 'offline';
+        renderHome();
+        if (view.conn === this) setStatus('offline');
+        if (!this.closed) this.timer = setTimeout(() => this.connect(), Math.min(15000, 700 * 2 ** this.retry++));
+      };
+    }
+    reconnectNow() {
+      clearTimeout(this.timer);
+      this.retry = 0;
+      if (this.ws && this.ws.readyState <= 1) this.ws.close();
+      else this.connect();
+    }
+    close() {
+      this.closed = true;
+      clearTimeout(this.timer);
+      this.ws?.close();
+    }
+    send(msg) {
+      if (this.ws?.readyState === 1) { this.ws.send(JSON.stringify(msg)); return true; }
+      toast(`${this.label} is offline`);
+      return false;
+    }
+    get label() { return this.m.name || this.hostname || new URL(this.m.url).hostname; }
+    handle(msg) {
+      switch (msg.type) {
+        case 'hello':
+          this.hostname = msg.name;
+          this.agentCmd = msg.agentCmd;
+          break;
+        case 'overview': {
+          const before = new Map(this.targets.map((t) => [t.id, t.status]));
+          this.targets = msg.targets;
+          this.hostname = msg.name || this.hostname;
+          for (const t of msg.targets) {
+            if (t.status === 'waiting' && before.has(t.id) && before.get(t.id) !== 'waiting') alertWaiting(this, t);
+          }
+          renderHome();
+          if (view.conn === this) view.renderTargets();
+          break;
+        }
+        default:
+          if (view.conn === this) view.handle(msg);
+      }
+    }
+  }
+  const conns = new Map(); // machine id -> Conn
+  function syncConns() {
+    for (const m of machines) if (!conns.has(m.id)) conns.set(m.id, new Conn(m));
+    for (const [id, c] of conns) if (!machines.find((m) => m.id === id)) { c.close(); conns.delete(id); }
+  }
+
+  // ---------- notifications while the app is open/backgrounded ----------
+  // (for when the app is fully closed, set NTFY_URL on the machines)
+  async function alertWaiting(conn, t) {
+    updateBadge();
+    const looking = !document.hidden && view.conn === conn && view.target === t.id;
+    if (looking) return;
+    if (!document.hidden) toast(`${conn.label} · ${t.name}: needs you`, 4000);
+    if (store.get('notify', false) && 'Notification' in window && Notification.permission === 'granted') {
+      const reg = await navigator.serviceWorker?.getRegistration();
+      const opts = { body: t.last || 'waiting for input', tag: `${conn.m.id}|${t.id}`, renotify: true, data: { m: conn.m.id, t: t.id } };
+      if (reg) reg.showNotification(`${conn.label} · ${t.name} needs you`, opts);
+      else new Notification(`${conn.label} · ${t.name} needs you`, opts);
+    }
+  }
+  function updateBadge() {
+    let n = 0;
+    for (const c of conns.values()) n += c.targets.filter((t) => t.status === 'waiting').length;
+    if (navigator.setAppBadge) (n ? navigator.setAppBadge(n) : navigator.clearAppBadge()).catch(() => {});
+    document.title = n ? `(${n}) Agents` : 'Agents';
+  }
+
+  // ---------- home view ----------
+  const pill = (status) => el('span', { className: `pill ${status}`, textContent: STATUS_LABEL[status] || status });
+
+  function agentRow(conn, t, showMachine) {
+    const row = el('div', { className: 'agent' },
+      el('div', { className: 'aname' },
+        showMachine ? el('span', { className: 'mtag', textContent: `${conn.label} · ` }) : null,
+        `${t.name} `, el('small', { textContent: `${t.id}${t.cmd && t.cmd !== t.name ? ` · ${t.cmd}` : ''}` })),
+      pill(t.status),
+      el('div', { className: 'last', textContent: t.last || ' ' }));
+    row.onclick = () => openSession(conn, t.id);
+    return row;
+  }
+
+  let homeQueued = false;
+  function renderHome() {
+    if (homeQueued) return;
+    homeQueued = true;
+    requestAnimationFrame(() => {
+      homeQueued = false;
+      const list = $('#homeList');
+      const y = list.scrollTop;
+      list.replaceChildren();
+      updateBadge();
+      if (!machines.length) {
+        list.append(el('div', { className: 'welcome', innerHTML:
+          'No machines yet.<br><br>On each machine run <code>./install.sh --tailscale-serve</code>, then paste the link it prints.' },
+          el('br'), el('button', { className: 'primary', textContent: 'Add machine', onclick: () => editMachine() })));
+        return;
+      }
+      // everything that needs you, across all machines, first
+      const waiting = [];
+      for (const c of conns.values()) for (const t of c.targets) if (t.status === 'waiting') waiting.push([c, t]);
+      if (waiting.length) {
+        list.append(el('div', { className: 'section-title', textContent: 'Needs you' }));
+        const card = el('div', { className: 'card urgent' });
+        for (const [c, t] of waiting) card.append(agentRow(c, t, true));
+        list.append(card);
+        list.append(el('div', { className: 'section-title', textContent: 'Machines' }));
+      }
+      for (const m of machines) {
+        const c = conns.get(m.id);
+        if (!c) continue;
+        const head = el('div', { className: 'mhead' },
+          el('span', { className: `dot ${c.state}` }),
+          el('span', { className: 'mname', textContent: c.label }),
+          el('span', { className: 'host', textContent: c.state === 'offline' ? 'offline · tap ↻' : new URL(m.url).host }),
+          el('button', { textContent: '↻', title: 'Reconnect', onclick: () => c.reconnectNow() }),
+          el('button', { textContent: '＋', title: 'New window', onclick: () => newWindow(c) }),
+          el('button', { textContent: '✎', title: 'Edit', onclick: () => editMachine(m) }));
+        const card = el('div', { className: 'card' }, head);
+        const ts = [...c.targets].sort((a, b) => (RANK[a.status] ?? 9) - (RANK[b.status] ?? 9));
+        if (!ts.length) card.append(el('div', { className: 'empty', textContent: c.state === 'online' ? 'No tmux windows' : 'Not connected' }));
+        for (const t of ts) card.append(agentRow(c, t, false));
+        list.append(card);
+      }
+      list.scrollTop = y;
+    });
+  }
+
+  function newWindow(conn, startAgent) {
+    const name = prompt(`New tmux window on ${conn.label}`, 'agent');
+    if (!name) return;
+    if (startAgent === undefined) startAgent = !!conn.agentCmd && confirm('Start the agent command in it?');
+    if (conn.send({ type: 'newwindow', name, startAgent })) {
+      // the server subscribes us to the new window; open it
+      openSession(conn, null);
+    }
+  }
+
+  // ---------- add / edit machine ----------
+  const dlg = $('#machineDlg');
+  let editing = null;
+  function editMachine(m = null) {
+    editing = m;
+    $('#mdTitle').textContent = m ? 'Edit machine' : 'Add machine';
+    $('#mdLink').value = '';
+    $('#mdUrl').value = m?.url || (machines.length ? '' : location.origin);
+    $('#mdToken').value = m?.token || '';
+    $('#mdName').value = m?.name || '';
+    $('#mdDelete').hidden = !m;
+    dlg.showModal();
+  }
+  $('#mdLink').addEventListener('input', (e) => {
+    const p = parseLink(e.target.value);
+    if (p) { $('#mdUrl').value = p.url; $('#mdToken').value = p.token; }
+  });
+  dlg.addEventListener('close', () => {
+    const v = dlg.returnValue;
+    if (v === 'delete' && editing && confirm(`Remove ${editing.name || editing.url}?`)) {
+      machines = machines.filter((x) => x !== editing);
+    } else if (v === 'save') {
+      const url = $('#mdUrl').value.trim();
+      let origin;
+      try { origin = new URL(/^https?:/.test(url) ? url : `https://${url}`).origin; } catch { toast('Invalid URL'); return; }
+      if (editing) {
+        Object.assign(editing, { url: origin, token: $('#mdToken').value.trim(), name: $('#mdName').value.trim() });
+        conns.get(editing.id)?.close();
+        conns.delete(editing.id);
+      } else {
+        upsertMachine({ url: origin, token: $('#mdToken').value.trim(), name: $('#mdName').value.trim() });
+      }
+      if (location.protocol === 'https:' && origin.startsWith('http:')) toast('This app is on https; the machine must be https too (tailscale serve)', 6000);
+    } else {
+      return;
+    }
+    saveMachines();
+    syncConns();
+    renderHome();
+  });
+  $('#addMachineBtn').onclick = () => editMachine();
+
+  // ---------- menus ----------
+  document.querySelectorAll('.menuBtn').forEach((b) => (b.onclick = (e) => {
+    e.stopPropagation();
+    const menu = $(`#${b.dataset.menu}`);
+    const open = menu.hidden;
+    document.querySelectorAll('.menu').forEach((x) => (x.hidden = true));
+    menu.hidden = !open;
+  }));
+  document.addEventListener('click', () => document.querySelectorAll('.menu').forEach((x) => (x.hidden = true)));
+
+  $('#homeMenu').onclick = async (e) => {
+    const act = e.target.dataset.act;
+    if (act === 'refresh') for (const c of conns.values()) c.reconnectNow();
+    if (act === 'notify') {
+      if (!('Notification' in window)) { toast('Notifications need the app installed to the home screen (iOS) or a supporting browser'); return; }
+      const p = await Notification.requestPermission();
+      store.set('notify', p === 'granted');
+      toast(p === 'granted' ? 'Notifications on (while the app is running). Use ntfy for when it is closed.' : 'Notifications blocked', 5000);
+    }
+  };
+
+  // ---------- session view ----------
+  const term = $('#term'), statusEl = $('#status'), targetSel = $('#target');
+  const canvas = $('#screen'), ctx = canvas.getContext('2d'), screenMsg = $('#screenMsg');
+  let font = store.get('font', 12);
+  const applyFont = () => document.documentElement.style.setProperty('--font', `${font}px`);
+  applyFont();
+  if (!store.get('wrap', true)) term.classList.remove('wrap');
+  let browserOn = store.get('browserOn', false);
 
   function setStatus(s) {
     statusEl.className = `pill ${s}`;
-    statusEl.textContent = { working: 'working', waiting: 'needs you', idle: 'idle', gone: 'window gone', offline: 'offline', unknown: '…' }[s] || s;
-    document.title = s === 'waiting' ? '● Agent needs you' : 'Agent';
+    statusEl.textContent = STATUS_LABEL[s] || s;
   }
 
-  // ---- WebSocket ----
-  function connect() {
-    const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-    ws = new WebSocket(`${proto}://${location.host}/ws?token=${encodeURIComponent(token)}`);
-    opened = false;
-    ws.onopen = () => {
-      opened = true; retry = 0; failsBeforeOpen = 0;
-      if (browserOn) send({ type: 'browser', on: true });
-    };
-    ws.onmessage = (e) => handle(JSON.parse(e.data));
-    ws.onclose = () => {
-      setStatus('offline');
-      if (!opened && ++failsBeforeOpen >= 2) {
-        // probably a wrong/missing token
-        const t = prompt('Bridge token:', token || '');
-        if (t !== null) { token = t.trim(); store.set('token', token); }
-        failsBeforeOpen = 0;
+  const view = {
+    conn: null,
+    target: null,
+    attach() {
+      // (re)connected or newly opened: subscribe and maybe start the screencast
+      if (this.target) this.conn.send({ type: 'subscribe', target: this.target });
+      if (browserOn) this.conn.send({ type: 'browser', on: true });
+      this.renderTargets();
+    },
+    renderTargets() {
+      const c = this.conn;
+      $('#sMachine').textContent = this.target ? `${c.label} · ${this.target}` : c.label;
+      targetSel.replaceChildren(...c.targets.map((t) =>
+        el('option', { value: t.id, textContent: `${t.status === 'waiting' ? '● ' : ''}${t.name}` })));
+      if (this.target) targetSel.value = this.target;
+    },
+    handle(m) {
+      switch (m.type) {
+        case 'pane': {
+          if (this.target !== m.target) { this.target = m.target; this.renderTargets(); }
+          const atBottom = term.scrollHeight - term.scrollTop - term.clientHeight < 40;
+          term.textContent = m.text;
+          if (atBottom || this.jumpToBottom) term.scrollTop = term.scrollHeight;
+          this.jumpToBottom = false;
+          break;
+        }
+        case 'status': if (m.target === this.target) setStatus(m.status); break;
+        case 'error': toast(m.message, 4000); break;
+        case 'browser':
+          screenMsg.hidden = !!m.connected;
+          if (!m.connected) screenMsg.textContent = m.error || 'Chrome disconnected';
+          break;
+        case 'tabs': {
+          const sel = $('#tabs');
+          sel.replaceChildren(...m.tabs.map((t, i) => el('option', { value: i, textContent: (t.title || t.url || 'tab').slice(0, 40) })));
+          sel.value = m.current;
+          const cur = m.tabs[m.current];
+          if (cur && document.activeElement !== $('#url')) $('#url').value = cur.url;
+          break;
+        }
+        case 'frame': drawFrame(m); break;
       }
-      setTimeout(connect, Math.min(10000, 500 * 2 ** retry++));
-    };
-  }
+    },
+    detach() {
+      if (!this.conn) return;
+      this.conn.send({ type: 'unsubscribe' });
+      if (browserOn) this.conn.send({ type: 'browser', on: false });
+      this.conn = null;
+      this.target = null;
+    },
+  };
 
-  function renderTargets(targets) {
-    targetSel.innerHTML = '';
-    for (const t of targets) {
-      const o = document.createElement('option');
-      o.value = t.id;
-      o.textContent = `${t.id} ${t.name}${t.cmd && t.cmd !== t.name ? ` (${t.cmd})` : ''}`;
-      targetSel.append(o);
+  function openSession(conn, target, push = true) {
+    if (view.conn && view.conn !== conn) view.detach();
+    const switching = view.conn !== conn;
+    view.conn = conn;
+    view.target = target;
+    view.jumpToBottom = true;
+    term.textContent = '';
+    setStatus(conn.targets.find((t) => t.id === target)?.status || (conn.state === 'online' ? 'unknown' : 'offline'));
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    screenMsg.hidden = false;
+    screenMsg.textContent = 'Connecting to Chrome…';
+    $('#home').hidden = true;
+    $('#session').hidden = false;
+    if (push) history.pushState({ s: [conn.m.id, target] }, '');
+    if (conn.state === 'online') {
+      if (target) conn.send({ type: 'subscribe', target });
+      if (switching && browserOn) conn.send({ type: 'browser', on: true });
     }
-    if (currentTarget) targetSel.value = currentTarget;
+    view.renderTargets();
   }
-
-  function handle(m) {
-    switch (m.type) {
-      case 'hello':
-        document.title = `Agent · ${m.name}`;
-        renderTargets(m.targets);
-        break;
-      case 'targets': renderTargets(m.targets); break;
-      case 'pane': {
-        currentTarget = m.target;
-        targetSel.value = m.target;
-        const atBottom = term.scrollHeight - term.scrollTop - term.clientHeight < 40;
-        term.textContent = m.text;
-        if (atBottom) term.scrollTop = term.scrollHeight;
-        break;
-      }
-      case 'status': if (m.target === currentTarget) setStatus(m.status); break;
-      case 'error': toast(m.message, 4000); break;
-      case 'browser':
-        screenMsg.hidden = !!m.connected;
-        if (!m.connected) screenMsg.textContent = m.error || 'Chrome disconnected';
-        break;
-      case 'tabs': {
-        const sel = $('#tabs');
-        sel.innerHTML = '';
-        m.tabs.forEach((t, i) => {
-          const o = document.createElement('option');
-          o.value = i;
-          o.textContent = (t.title || t.url || 'tab').slice(0, 40);
-          sel.append(o);
-        });
-        sel.value = m.current;
-        const cur = m.tabs[m.current];
-        if (cur && document.activeElement !== $('#url')) $('#url').value = cur.url;
-        break;
-      }
-      case 'frame': drawFrame(m); break;
-    }
+  function showHome() {
+    view.detach();
+    $('#session').hidden = true;
+    $('#home').hidden = false;
+    $('#browser').classList.remove('full');
+    renderHome();
   }
+  $('#backBtn').onclick = () => (history.state?.s ? history.back() : showHome());
+  window.addEventListener('popstate', (e) => {
+    const s = e.state?.s;
+    const c = s && conns.get(s[0]);
+    if (c) openSession(c, s[1], false);
+    else showHome();
+  });
 
-  // ---- terminal / chat ----
-  targetSel.onchange = () => send({ type: 'subscribe', target: targetSel.value });
+  targetSel.onchange = () => {
+    view.target = targetSel.value;
+    view.jumpToBottom = true;
+    view.conn.send({ type: 'subscribe', target: targetSel.value });
+    history.replaceState({ s: [view.conn.m.id, view.target] }, '');
+  };
+
   const msg = $('#msg');
   const grow = () => { msg.style.height = 'auto'; msg.style.height = `${msg.scrollHeight}px`; };
   msg.addEventListener('input', grow);
   $('#chat').onsubmit = (e) => {
     e.preventDefault();
+    if (!view.conn) return;
     const text = msg.value;
-    if (!text.trim()) { send({ type: 'key', key: 'Enter' }); return; }
-    if (send({ type: 'send', text, enter: true })) {
+    if (!text.trim()) { view.conn.send({ type: 'key', key: 'Enter' }); return; }
+    if (view.conn.send({ type: 'send', text, enter: true })) {
       msg.value = ''; grow();
       term.scrollTop = term.scrollHeight;
     }
   };
-  // Enter sends on desktop keyboards; Shift+Enter = newline. On phones use the button.
   msg.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && matchMedia('(pointer:fine)').matches) {
       e.preventDefault();
       $('#chat').requestSubmit();
     }
   });
-  document.querySelectorAll('[data-k]').forEach((b) => (b.onclick = () => send({ type: 'key', key: b.dataset.k })));
+  document.querySelectorAll('[data-k]').forEach((b) => (b.onclick = () => view.conn?.send({ type: 'key', key: b.dataset.k })));
 
-  // ---- menu ----
-  $('#menuBtn').onclick = (e) => { e.stopPropagation(); $('#menu').hidden = !$('#menu').hidden; };
-  document.addEventListener('click', () => ($('#menu').hidden = true));
-  $('#menu').onclick = (e) => {
+  $('#sessMenu').onclick = (e) => {
     const act = e.target.dataset.act;
-    if (act === 'newwindow') { const n = prompt('Window name', 'agent2'); if (n) send({ type: 'newwindow', name: n }); }
+    const c = view.conn;
+    if (!c) return;
+    if (act === 'newwindow') newWindow(c, false);
+    if (act === 'newagent') {
+      if (!c.agentCmd) toast('Set AGENT_CMD on that machine first');
+      else newWindow(c, true);
+    }
+    if (act === 'killwindow' && view.target && confirm(`Close tmux window ${view.target} on ${c.label}? Whatever runs in it is killed.`)) {
+      c.send({ type: 'killwindow', target: view.target });
+      history.state?.s ? history.back() : showHome();
+    }
     if (act === 'wrap') store.set('wrap', term.classList.toggle('wrap'));
     if (act === 'font+') { font = Math.min(20, font + 1); store.set('font', font); applyFont(); }
     if (act === 'font-') { font = Math.max(8, font - 1); store.set('font', font); applyFont(); }
-    if (act === 'logout') { store.del('token'); token = ''; ws.close(); }
   };
 
-  // ---- browser ----
+  // ---------- browser pane ----------
   const bSection = $('#browser'), bToggle = $('#toggleBrowser');
   function setBrowser(on) {
     browserOn = on;
@@ -157,7 +446,7 @@
     bSection.hidden = !on;
     bToggle.setAttribute('aria-pressed', String(on));
     if (!on) bSection.classList.remove('full');
-    send({ type: 'browser', on });
+    view.conn?.send({ type: 'browser', on });
   }
   bToggle.onclick = () => setBrowser(!browserOn);
   bSection.hidden = !browserOn;
@@ -168,7 +457,7 @@
   let pending = null, decoding = false;
   function drawFrame(m) {
     pending = m;
-    if (decoding) return; // keep only the newest frame
+    if (decoding) return; // only ever draw the newest frame
     decoding = true;
     const f = pending; pending = null;
     img.onload = () => {
@@ -183,7 +472,7 @@
     screenMsg.hidden = true;
   }
 
-  // tap = click, drag = scroll (natural direction)
+  // tap = click, drag = scroll
   let start = null, last = null, moved = false;
   const rel = (e) => {
     const r = canvas.getBoundingClientRect();
@@ -202,31 +491,51 @@
     const scale = (canvas.width / r.width) || 1;
     const dx = (last.cx - e.clientX) * scale, dy = (last.cy - e.clientY) * scale;
     if (Math.abs(dx) + Math.abs(dy) < 6) return;
-    send({ type: 'scroll', x: start.x, y: start.y, dx: dx * 1.5, dy: dy * 1.5 });
+    view.conn?.send({ type: 'scroll', x: start.x, y: start.y, dx: dx * 1.5, dy: dy * 1.5 });
     last = { ...last, cx: e.clientX, cy: e.clientY };
   });
   canvas.addEventListener('pointerup', (e) => {
-    if (start && !moved) send({ type: 'tap', ...rel(e) });
+    if (start && !moved) view.conn?.send({ type: 'tap', ...rel(e) });
     start = null;
   });
   canvas.addEventListener('pointercancel', () => (start = null));
-  canvas.addEventListener('wheel', (e) => { e.preventDefault(); send({ type: 'scroll', ...rel(e), dx: e.deltaX, dy: e.deltaY }); }, { passive: false });
+  canvas.addEventListener('wheel', (e) => { e.preventDefault(); view.conn?.send({ type: 'scroll', ...rel(e), dx: e.deltaX, dy: e.deltaY }); }, { passive: false });
 
-  document.querySelectorAll('[data-b]').forEach((b) => (b.onclick = () => send({ type: b.dataset.b })));
-  $('#tabs').onchange = (e) => send({ type: 'tab', index: Number(e.target.value) });
-  $('#urlForm').onsubmit = (e) => { e.preventDefault(); send({ type: 'nav', url: $('#url').value }); $('#url').blur(); };
+  document.querySelectorAll('[data-b]').forEach((b) => (b.onclick = () => view.conn?.send({ type: b.dataset.b })));
+  $('#tabs').onchange = (e) => view.conn?.send({ type: 'tab', index: Number(e.target.value) });
+  $('#urlForm').onsubmit = (e) => { e.preventDefault(); view.conn?.send({ type: 'nav', url: $('#url').value }); $('#url').blur(); };
   $('#btypeForm').onsubmit = (e) => {
     e.preventDefault();
     const t = $('#btype').value;
-    if (t && send({ type: 'btext', text: t })) $('#btype').value = '';
+    if (t && view.conn?.send({ type: 'btext', text: t })) $('#btype').value = '';
   };
-  document.querySelectorAll('[data-bk]').forEach((b) => (b.onclick = () => send({ type: 'bkey', key: b.dataset.bk })));
+  document.querySelectorAll('[data-bk]').forEach((b) => (b.onclick = () => view.conn?.send({ type: 'bkey', key: b.dataset.bk })));
 
-  // pause screencast when the app is in the background (saves battery/data)
+  // pause the screencast while the app is in the background; reconnect quickly on return
   document.addEventListener('visibilitychange', () => {
-    if (browserOn) send({ type: 'browser', on: !document.hidden });
+    if (browserOn && view.conn) view.conn.send({ type: 'browser', on: !document.hidden });
+    if (!document.hidden) for (const c of conns.values()) if (c.state === 'offline') c.reconnectNow();
   });
 
-  setStatus('offline');
-  connect();
+  // ---------- service worker (installable PWA, notification clicks) ----------
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('sw.js').catch(() => {});
+    navigator.serviceWorker.addEventListener('message', (e) => {
+      const d = e.data || {};
+      const c = d.open && conns.get(d.open.m);
+      if (c) openSession(c, d.open.t);
+    });
+  }
+
+  // ---------- start ----------
+  syncConns();
+  renderHome();
+  // opened from a notification: /?open=<machine>|<target>
+  const o = new URLSearchParams(location.search).get('open');
+  if (o) {
+    const [mid, tid] = o.split('|');
+    history.replaceState(null, '', location.pathname);
+    const c = conns.get(mid);
+    if (c) openSession(c, tid);
+  }
 })();
