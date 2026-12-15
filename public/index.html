@@ -103,12 +103,12 @@
   <dialog id="machineDlg">
     <form method="dialog" id="machineForm">
       <h2 id="mdTitle">Add machine</h2>
-      <label>Link printed by install.sh
-        <input id="mdLink" placeholder="https://box.tailnet.ts.net/#token=…" autocapitalize="off" autocomplete="off" spellcheck="false">
+      <label>Pairing link printed by install.sh
+        <input id="mdLink" placeholder="https://agents-relay.you.workers.dev/#pair=…" autocapitalize="off" autocomplete="off" spellcheck="false">
       </label>
       <div class="or">or</div>
-      <label>Bridge URL <input id="mdUrl" placeholder="https://box.tailnet.ts.net" autocapitalize="off" spellcheck="false"></label>
-      <label>Token <input id="mdToken" autocapitalize="off" autocomplete="off" spellcheck="false"></label>
+      <label>Relay or bridge URL <input id="mdUrl" placeholder="https://agents-relay.you.workers.dev" autocapitalize="off" spellcheck="false"></label>
+      <label>Token, or pair:&lt;secret&gt; <input id="mdToken" autocapitalize="off" autocomplete="off" spellcheck="false"></label>
       <label>Name (optional) <input id="mdName" placeholder="from the machine's hostname"></label>
       <div class="row">
         <button value="delete" id="mdDelete" class="danger" type="submit">Remove</button>
@@ -120,6 +120,7 @@
   </dialog>
 
   <div id="toast" hidden></div>
+  <script src="e2e.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

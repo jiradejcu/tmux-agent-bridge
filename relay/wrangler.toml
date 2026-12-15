@@ -1,0 +1,19 @@
+name = "agents-relay"
+main = "src/index.js"
+compatibility_date = "2025-09-01"
+
+# the phone app is served from the same origin as the relay
+[assets]
+directory = "../public"
+binding = "ASSETS"
+
+[[durable_objects.bindings]]
+name = "ROOMS"
+class_name = "Room"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Room"]
+
+# Optional: require a shared key to use this relay at all
+#   npx wrangler secret put RELAY_KEY

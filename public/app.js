@@ -21,39 +21,52 @@
   const RANK = { waiting: 0, working: 1, idle: 2, unknown: 3, gone: 4 };
 
   // ---------- machines ----------
-  // { id, name, url, token }  (url = origin of that machine's bridge)
+  // direct: { id, name, url, token }            url = origin of that machine's bridge
+  // relay:  { id, name, relay, secret, key }     via the cloud relay, end-to-end encrypted
   let machines = store.get('machines', []);
-  const saveMachines = () => store.set('machines', machines.map(({ id, name, url, token }) => ({ id, name, url, token })));
+  const FIELDS = ['id', 'name', 'url', 'token', 'relay', 'secret', 'key'];
+  const saveMachines = () => store.set('machines', machines.map((m) => Object.fromEntries(FIELDS.filter((f) => m[f]).map((f) => [f, m[f]]))));
   const newId = () => Math.random().toString(36).slice(2, 10);
 
+  // links printed by install.sh:
+  //   relay:  https://<relay>/#pair=<secret>[&k=<relay key>]
+  //   direct: https://<machine>/#token=<token>
   function parseLink(link) {
     try {
       const u = new URL(link.trim());
       const p = new URLSearchParams(u.hash.slice(1));
+      if (p.get('pair')) return { relay: u.origin, secret: p.get('pair'), key: p.get('k') || '' };
       return { url: u.origin, token: p.get('token') || u.searchParams.get('token') || '' };
     } catch {
       return null;
     }
   }
-  function upsertMachine({ url, token, name }) {
-    url = url.replace(/\/+$/, '');
-    let m = machines.find((x) => x.url === url);
-    if (m) {
-      if (token) m.token = token;
-      if (name) m.name = name;
+  function upsertMachine(info) {
+    const { name = '' } = info;
+    let m;
+    if (info.secret) {
+      m = machines.find((x) => x.secret === info.secret);
+      if (!m) machines.push((m = { id: newId(), name }));
+      Object.assign(m, { relay: info.relay.replace(/\/+$/, ''), secret: info.secret, key: info.key || '' });
     } else {
-      m = { id: newId(), url, token, name: name || '' };
-      machines.push(m);
+      const url = info.url.replace(/\/+$/, '');
+      m = machines.find((x) => x.url === url);
+      if (!m) machines.push((m = { id: newId(), url, name }));
+      if (info.token) m.token = info.token;
     }
+    if (name) m.name = name;
     saveMachines();
     return m;
   }
 
-  // Opening a bridge link (…/#token=…) adds that machine.
+  // Opening a pairing link (…/#pair=… or …/#token=…) adds that machine.
   {
     const h = new URLSearchParams(location.hash.slice(1));
-    if (h.get('token')) upsertMachine({ url: location.origin, token: h.get('token') });
-    if (h.get('token')) history.replaceState(null, '', location.pathname);
+    if (h.get('pair') || h.get('token')) {
+      const added = upsertMachine(parseLink(location.href));
+      history.replaceState(null, '', location.pathname);
+      setTimeout(() => toast(`Added machine${added.name ? ` ${added.name}` : ''}`), 300);
+    }
   }
 
   // ---------- one live connection per machine ----------
@@ -65,28 +78,78 @@
       this.retry = 0;
       this.connect();
     }
-    connect() {
+    get isRelay() { return !!this.m.secret; }
+    async connect() {
       if (this.closed) return;
       this.state = 'connecting';
-      const wsUrl = `${this.m.url.replace(/^http/, 'ws')}/ws?token=${encodeURIComponent(this.m.token || '')}`;
+      let wsUrl;
+      if (this.isRelay) {
+        try {
+          this.e2e ??= await E2E.derive(this.m.secret);
+        } catch (e) {
+          this.state = 'offline'; this.error = `bad pairing secret: ${e.message}`; renderHome();
+          return;
+        }
+        const u = new URL('/ws/client', this.m.relay.replace(/^http/, 'ws'));
+        u.searchParams.set('room', this.e2e.room);
+        if (this.m.key) u.searchParams.set('key', this.m.key);
+        wsUrl = u.href;
+      } else {
+        wsUrl = `${this.m.url.replace(/^http/, 'ws')}/ws?token=${encodeURIComponent(this.m.token || '')}`;
+      }
       let ws;
       try {
         ws = this.ws = new WebSocket(wsUrl);
+        ws.binaryType = 'arraybuffer';
       } catch (e) {
         this.state = 'offline';
         this.error = e.message;
         renderHome();
         return;
       }
-      ws.onopen = () => {
+      const online = () => {
         this.state = 'online'; this.retry = 0; this.error = '';
         renderHome();
         if (view.conn === this) view.attach();
       };
-      ws.onmessage = (e) => this.handle(JSON.parse(e.data));
+      ws.onopen = () => {
+        if (!this.isRelay) return online();
+        // relay is up; the machine itself may not be. Wait for {sys:'agent'}.
+        this.state = 'waiting-machine';
+        clearInterval(this.pinger);
+        this.pinger = setInterval(() => ws.readyState === 1 && ws.send('ping'), 25000);
+        renderHome();
+      };
+      this.rq = Promise.resolve(); // decrypt in order
+      ws.onmessage = (e) => {
+        if (!this.isRelay) return this.handle(JSON.parse(e.data));
+        if (typeof e.data === 'string') {
+          if (e.data === 'pong') return;
+          const m = JSON.parse(e.data);
+          if (m.sys === 'agent') {
+            if (m.online) online();
+            else { this.state = 'machine-offline'; this.targets = []; renderHome(); if (view.conn === this) setStatus('offline'); }
+          }
+          return;
+        }
+        this.rq = this.rq.then(async () => {
+          let msg;
+          try {
+            const { header, body } = await E2E.open(this.e2e.key, 'a2c', e.data);
+            msg = header;
+            if (body) msg.bytes = body;
+          } catch {
+            this.error = 'could not decrypt (wrong pairing secret?)';
+            return;
+          }
+          this.handle(msg);
+        });
+      };
       ws.onclose = () => {
         if (this.ws !== ws) return;
+        clearInterval(this.pinger);
         this.state = 'offline';
+        this.targets = [];
         renderHome();
         if (view.conn === this) setStatus('offline');
         if (!this.closed) this.timer = setTimeout(() => this.connect(), Math.min(15000, 700 * 2 ** this.retry++));
@@ -104,11 +167,22 @@
       this.ws?.close();
     }
     send(msg) {
-      if (this.ws?.readyState === 1) { this.ws.send(JSON.stringify(msg)); return true; }
-      toast(`${this.label} is offline`);
-      return false;
+      if (this.ws?.readyState !== 1 || this.state !== 'online') {
+        toast(`${this.label} is offline`);
+        return false;
+      }
+      if (!this.isRelay) { this.ws.send(JSON.stringify(msg)); return true; }
+      // timestamp + nonce let the machine reject replayed commands
+      const sealed = { ...msg, _t: Date.now(), _n: E2E.b64u.enc(crypto.getRandomValues(new Uint8Array(9))) };
+      const ws = this.ws;
+      this.sq = (this.sq || Promise.resolve())
+        .then(() => E2E.seal(this.e2e.key, 'c2a', sealed))
+        .then((ct) => ws.readyState === 1 && ws.send(ct))
+        .catch(() => {});
+      return true;
     }
-    get label() { return this.m.name || this.hostname || new URL(this.m.url).hostname; }
+    get where() { return this.isRelay ? `via ${new URL(this.m.relay).host}` : new URL(this.m.url).host; }
+    get label() { return this.m.name || this.hostname || (this.isRelay ? 'machine' : new URL(this.m.url).hostname); }
     handle(msg) {
       switch (msg.type) {
         case 'hello':
@@ -184,7 +258,7 @@
       updateBadge();
       if (!machines.length) {
         list.append(el('div', { className: 'welcome', innerHTML:
-          'No machines yet.<br><br>On each machine run <code>./install.sh --tailscale-serve</code>, then paste the link it prints.' },
+          'No machines yet.<br><br>On each machine run <code>./install.sh --relay ' + location.origin + '</code>, then open or paste the pairing link it prints.' },
           el('br'), el('button', { className: 'primary', textContent: 'Add machine', onclick: () => editMachine() })));
         return;
       }
@@ -202,9 +276,13 @@
         const c = conns.get(m.id);
         if (!c) continue;
         const head = el('div', { className: 'mhead' },
-          el('span', { className: `dot ${c.state}` }),
+          el('span', { className: `dot ${c.state === 'online' ? 'online' : /offline/.test(c.state) ? 'offline' : 'connecting'}` }),
           el('span', { className: 'mname', textContent: c.label }),
-          el('span', { className: 'host', textContent: c.state === 'offline' ? 'offline · tap ↻' : new URL(m.url).host }),
+          el('span', { className: 'host', textContent:
+            c.state === 'offline' ? `offline${c.error ? ` · ${c.error}` : ''} · tap ↻`
+            : c.state === 'machine-offline' ? 'machine offline (bridge not connected to relay)'
+            : c.state === 'waiting-machine' ? 'connecting…'
+            : c.where }),
           el('button', { textContent: '↻', title: 'Reconnect', onclick: () => c.reconnectNow() }),
           el('button', { textContent: '＋', title: 'New window', onclick: () => newWindow(c) }),
           el('button', { textContent: '✎', title: 'Edit', onclick: () => editMachine(m) }));
@@ -235,32 +313,47 @@
     editing = m;
     $('#mdTitle').textContent = m ? 'Edit machine' : 'Add machine';
     $('#mdLink').value = '';
-    $('#mdUrl').value = m?.url || (machines.length ? '' : location.origin);
-    $('#mdToken').value = m?.token || '';
+    $('#mdUrl').value = m?.url || m?.relay || '';
+    $('#mdToken').value = m?.token || (m?.secret ? `pair:${m.secret}${m.key ? `&k=${m.key}` : ''}` : '');
     $('#mdName').value = m?.name || '';
     $('#mdDelete').hidden = !m;
     dlg.showModal();
   }
   $('#mdLink').addEventListener('input', (e) => {
     const p = parseLink(e.target.value);
-    if (p) { $('#mdUrl').value = p.url; $('#mdToken').value = p.token; }
+    if (!p) return;
+    $('#mdUrl').value = p.url || p.relay;
+    $('#mdToken').value = p.secret ? `pair:${p.secret}${p.key ? `&k=${p.key}` : ''}` : p.token;
   });
+  // the token field also accepts "pair:<secret>[&k=<relay key>]" for relay machines
+  const readForm = () => {
+    const raw = $('#mdUrl').value.trim();
+    const origin = new URL(/^https?:/.test(raw) ? raw : `https://${raw}`).origin;
+    const tok = $('#mdToken').value.trim();
+    const name = $('#mdName').value.trim();
+    if (tok.startsWith('pair:')) {
+      const p = new URLSearchParams(`pair=${tok.slice(5)}`);
+      return { relay: origin, secret: p.get('pair'), key: p.get('k') || '', name };
+    }
+    return { url: origin, token: tok, name };
+  };
   dlg.addEventListener('close', () => {
     const v = dlg.returnValue;
     if (v === 'delete' && editing && confirm(`Remove ${editing.name || editing.url}?`)) {
       machines = machines.filter((x) => x !== editing);
     } else if (v === 'save') {
-      const url = $('#mdUrl').value.trim();
-      let origin;
-      try { origin = new URL(/^https?:/.test(url) ? url : `https://${url}`).origin; } catch { toast('Invalid URL'); return; }
+      let info;
+      try { info = readForm(); } catch { toast('Invalid URL'); return; }
       if (editing) {
-        Object.assign(editing, { url: origin, token: $('#mdToken').value.trim(), name: $('#mdName').value.trim() });
+        for (const f of ['url', 'token', 'relay', 'secret', 'key']) delete editing[f];
+        Object.assign(editing, info);
         conns.get(editing.id)?.close();
         conns.delete(editing.id);
       } else {
-        upsertMachine({ url: origin, token: $('#mdToken').value.trim(), name: $('#mdName').value.trim() });
+        upsertMachine(info);
       }
-      if (location.protocol === 'https:' && origin.startsWith('http:')) toast('This app is on https; the machine must be https too (tailscale serve)', 6000);
+      const origin = info.url || info.relay;
+      if (location.protocol === 'https:' && origin.startsWith('http:')) toast('This app is on https; the machine must be https too', 6000);
     } else {
       return;
     }
@@ -468,7 +561,14 @@
       if (pending) drawFrame(pending);
     };
     img.onerror = () => { decoding = false; };
-    img.src = `data:image/jpeg;base64,${f.data}`;
+    if (f.bytes) {
+      const url = URL.createObjectURL(new Blob([f.bytes], { type: 'image/jpeg' }));
+      const done = img.onload;
+      img.onload = () => { URL.revokeObjectURL(url); done(); };
+      img.src = url;
+    } else {
+      img.src = `data:image/jpeg;base64,${f.data}`;
+    }
     screenMsg.hidden = true;
   }
 
@@ -514,7 +614,7 @@
   // pause the screencast while the app is in the background; reconnect quickly on return
   document.addEventListener('visibilitychange', () => {
     if (browserOn && view.conn) view.conn.send({ type: 'browser', on: !document.hidden });
-    if (!document.hidden) for (const c of conns.values()) if (c.state === 'offline') c.reconnectNow();
+    if (!document.hidden) for (const c of conns.values()) if (c.state === 'offline' || c.ws?.readyState > 1) c.reconnectNow();
   });
 
   // ---------- service worker (installable PWA, notification clicks) ----------

@@ -10,10 +10,14 @@ import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
-import { WebSocketServer } from 'ws';
+import { EventEmitter } from 'node:events';
+import WebSocket, { WebSocketServer } from 'ws';
 import puppeteer from 'puppeteer-core';
 
 const run = promisify(execFile);
+if (!globalThis.crypto?.subtle) globalThis.crypto = crypto.webcrypto; // Node 18
+await import('./public/e2e.js'); // defines globalThis.E2E (same code the phone runs)
+const { E2E } = globalThis;
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 // ---------- config (env) ----------
@@ -38,10 +42,15 @@ const cfg = {
     'i'
   ),
   shellPrompt: new RegExp(process.env.SHELL_PROMPT_REGEX || String.raw`[$#%]\s*$`),
+  // cloud relay (no Tailscale): the bridge dials out, everything is end-to-end encrypted
+  relayUrl: process.env.RELAY_URL || '',
+  relayKey: process.env.RELAY_KEY || '',
+  pairSecret: process.env.PAIR_SECRET || '',
+  localHttp: process.env.LOCAL_HTTP !== '0',
   name: process.env.MACHINE_NAME || (await run('hostname')).stdout.trim(),
 };
 
-if (!cfg.token) {
+if (!cfg.token && cfg.localHttp) {
   console.warn('[warn] TOKEN is empty: anyone who can reach this port controls the agent and the browser.');
 }
 
@@ -281,10 +290,13 @@ class Browser {
     this.cdp.on('Page.screencastFrame', ({ data, metadata, sessionId }) => {
       this.meta = metadata;
       this.cdp?.send('Page.screencastFrameAck', { sessionId }).catch(() => {});
-      const msg = JSON.stringify({ type: 'frame', data, w: metadata.deviceWidth, h: metadata.deviceHeight });
+      const head = { type: 'frame', w: metadata.deviceWidth, h: metadata.deviceHeight };
+      let json = null, bytes = null;
       for (const ws of this.viewers) {
         // drop frames for slow phones instead of queueing them
-        if (ws.readyState === 1 && ws.bufferedAmount < 1_500_000) ws.send(msg);
+        if (ws.readyState !== 1 || ws.bufferedAmount > 1_500_000) continue;
+        if (ws.sendFrame) ws.sendFrame(head, (bytes ??= Buffer.from(data, 'base64'))); // relay: raw JPEG bytes
+        else ws.send((json ??= JSON.stringify({ ...head, data })));
       }
     });
     await page.bringToFront().catch(() => {});
@@ -434,7 +446,10 @@ server.on('upgrade', (req, socket, head) => {
   wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws));
 });
 
-wss.on('connection', (ws) => {
+wss.on('connection', (ws) => handleClient(ws));
+
+// one phone/browser connection: a local WebSocket, or a VirtualSocket from the relay
+function handleClient(ws) {
   let current = null; // Watcher this client is looking at
   const reply = (m) => ws.readyState === 1 && ws.send(JSON.stringify(m));
   const fail = (e) => reply({ type: 'error', message: e.message || String(e) });
@@ -515,7 +530,7 @@ wss.on('connection', (ws) => {
     unsubscribe();
     chrome.removeViewer(ws);
   });
-});
+}
 
 // keep connections alive through proxies (tailscale serve) and drop dead phones
 setInterval(() => {
@@ -531,6 +546,113 @@ await ensureSession();
 await syncTargets();
 setInterval(() => syncTargets().catch(() => {}), 3000);
 
-server.listen(cfg.port, cfg.host, () => {
-  console.log(`[bridge] ${cfg.name} listening on http://${cfg.host}:${cfg.port}  (tmux session "${cfg.session}", chrome ${cfg.chromeUrl})`);
-});
+if (cfg.localHttp) {
+  server.listen(cfg.port, cfg.host, () => {
+    console.log(`[bridge] ${cfg.name} listening on http://${cfg.host}:${cfg.port}  (tmux session "${cfg.session}", chrome ${cfg.chromeUrl})`);
+  });
+}
+if (cfg.relayUrl) {
+  if (!cfg.pairSecret) console.error('[relay] RELAY_URL is set but PAIR_SECRET is empty; not connecting');
+  else startRelay().catch((e) => console.error('[relay]', e));
+}
+
+// ---------- cloud relay client ----------
+// The bridge keeps one outbound WebSocket to the relay. Each phone in the room shows
+// up as a VirtualSocket that behaves like a local `ws` connection, so handleClient()
+// doesn't care where a phone came from. Everything is sealed with the pairing key.
+async function startRelay() {
+  const { room, key } = await E2E.derive(cfg.pairSecret);
+  const phones = new Map(); // relay client id -> VirtualSocket
+  const seen = new Map(); // replay protection: message nonce -> time
+  const REPLAY_WINDOW = 120_000;
+  let rws = null, retry = 0, pingTimer = null;
+
+  const rawSend = (id, ct) => {
+    if (!rws || rws.readyState !== 1) return;
+    const idb = Buffer.from(id);
+    rws.send(Buffer.concat([Buffer.from([idb.length]), idb, Buffer.from(ct)]));
+  };
+
+  class VirtualSocket extends EventEmitter {
+    constructor(id) {
+      super();
+      this.id = id;
+      this.readyState = 1;
+      this.q = Promise.resolve(); // keep encrypted messages in order
+    }
+    get bufferedAmount() { return rws?.bufferedAmount || 0; }
+    push(header, body) {
+      if (this.readyState !== 1) return;
+      this.q = this.q.then(() => E2E.seal(key, 'a2c', header, body)).then((ct) => rawSend(this.id, ct)).catch(() => {});
+    }
+    send(str) { this.push(str); }
+    sendFrame(head, bytes) { this.push(head, bytes); }
+    ping() { this.emit('pong'); } // liveness is handled by the relay connection
+    terminate() { this.drop(); }
+    close() { this.drop(); }
+    drop() {
+      if (this.readyState !== 1) return;
+      this.readyState = 3;
+      phones.delete(this.id);
+      this.emit('close');
+    }
+  }
+  const phone = (id) => {
+    let v = phones.get(id);
+    if (!v) {
+      v = new VirtualSocket(id);
+      phones.set(id, v);
+      handleClient(v);
+    }
+    return v;
+  };
+
+  const connect = () => {
+    const u = new URL('/ws/agent', cfg.relayUrl.replace(/^http/, 'ws'));
+    u.searchParams.set('room', room);
+    if (cfg.relayKey) u.searchParams.set('key', cfg.relayKey);
+    const ws = (rws = new WebSocket(u, { perMessageDeflate: false }));
+    ws.on('open', () => {
+      retry = 0;
+      console.log(`[relay] connected to ${u.origin} (room ${room.slice(0, 6)}…)`);
+      clearInterval(pingTimer);
+      pingTimer = setInterval(() => ws.readyState === 1 && ws.send('ping'), 25000);
+    });
+    ws.on('message', async (data, isBinary) => {
+      if (!isBinary) {
+        let m;
+        try { m = JSON.parse(String(data)); } catch { return; } // "pong"
+        if (m.sys === 'join') phone(m.id);
+        if (m.sys === 'leave') phones.get(m.id)?.drop();
+        return;
+      }
+      const n = data[0];
+      const id = data.subarray(1, 1 + n).toString();
+      let header;
+      try {
+        ({ header } = await E2E.open(key, 'c2a', data.subarray(1 + n)));
+      } catch {
+        return; // not from someone holding the pairing secret
+      }
+      // reject replays of old commands by the relay or anyone in between
+      const now = Date.now();
+      if (typeof header._t !== 'number' || Math.abs(now - header._t) > REPLAY_WINDOW || !header._n || seen.has(header._n)) {
+        phone(id).send(JSON.stringify({ type: 'error', message: 'Rejected a stale or repeated message (check the phone clock)' }));
+        return;
+      }
+      seen.set(header._n, now);
+      if (seen.size > 5000) for (const [k, t] of seen) if (now - t > REPLAY_WINDOW) seen.delete(k);
+      phone(id).emit('message', JSON.stringify(header));
+    });
+    ws.on('close', (code, reason) => {
+      clearInterval(pingTimer);
+      for (const v of [...phones.values()]) v.drop();
+      if (rws !== ws) return;
+      const wait = Math.min(30000, 1000 * 2 ** retry++);
+      console.warn(`[relay] disconnected (${code} ${reason || ''}); retrying in ${wait / 1000}s`);
+      setTimeout(connect, wait);
+    });
+    ws.on('error', (e) => console.warn('[relay]', e.message));
+  };
+  connect();
+}

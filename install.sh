@@ -5,18 +5,22 @@
 #   cd ~/tmux-agent-bridge && ./install.sh [options]
 #
 # Options:
+#   --relay URL            connect out to your Cloudflare relay (no Tailscale), e.g. https://agents-relay.you.workers.dev
+#   --relay-key KEY        the relay's RELAY_KEY, if you set one
 #   --agent-cmd "claude"   command to start in the tmux session (default: none, just a shell)
 #   --agent-dir DIR        working dir for the agent (default: $HOME)
 #   --headful              run Chrome with a visible window (desktop machines)
 #   --no-chrome            skip Chrome entirely (chat/tmux only)
 #   --port N               bridge port (default 3000)
 #   --ntfy URL             push notifications, e.g. https://ntfy.sh/some-long-random-topic
-#   --tailscale-serve      expose the bridge on your tailnet over HTTPS with `tailscale serve`
+#   --tailscale-serve      (instead of --relay) expose the bridge on your tailnet with `tailscale serve`
 set -euo pipefail
 
-AGENT_CMD="" AGENT_DIR="$HOME" HEADFUL=0 NO_CHROME=0 PORT=3000 NTFY="" TS_SERVE=0
+RELAY="" RELAY_KEY_ARG="" AGENT_CMD="" AGENT_DIR="$HOME" HEADFUL=0 NO_CHROME=0 PORT=3000 NTFY="" TS_SERVE=0
 while [ $# -gt 0 ]; do
   case "$1" in
+    --relay) RELAY="${2%/}"; shift 2 ;;
+    --relay-key) RELAY_KEY_ARG="$2"; shift 2 ;;
     --agent-cmd) AGENT_CMD="$2"; shift 2 ;;
     --agent-dir) AGENT_DIR="$2"; shift 2 ;;
     --headful) HEADFUL=1; shift ;;
@@ -24,7 +28,7 @@ while [ $# -gt 0 ]; do
     --port) PORT="$2"; shift 2 ;;
     --ntfy) NTFY="$2"; shift 2 ;;
     --tailscale-serve) TS_SERVE=1; shift ;;
-    -h|--help) sed -n '2,16p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,19p' "$0"; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 1 ;;
   esac
 done
@@ -99,6 +103,17 @@ EOF
   chmod 600 "$CONF"
 else
   say "Keeping existing $CONF"
+fi
+# relay settings can be added to an existing config later
+if [ -n "$RELAY" ]; then
+  setvar() { # setvar NAME VALUE: replace or append in $CONF
+    if grep -q "^$1=" "$CONF"; then sed -i "s|^$1=.*|$1=$2|" "$CONF"; else echo "$1=$2" >> "$CONF"; fi
+  }
+  setvar RELAY_URL "$RELAY"
+  [ -n "$RELAY_KEY_ARG" ] && setvar RELAY_KEY "$RELAY_KEY_ARG"
+  if ! grep -q '^PAIR_SECRET=.' "$CONF"; then
+    setvar PAIR_SECRET "$(node -e 'console.log(require("crypto").randomBytes(32).toString("base64url"))')"
+  fi
 fi
 # shellcheck disable=SC1090
 set -a; . "$CONF"; set +a
@@ -185,10 +200,22 @@ fi
 
 echo
 say "Done."
-echo "  Link for the phone app:  $URL/#token=$TOKEN"
-echo "    - first machine: open it on your phone, then Add to Home Screen"
-echo "    - other machines: in the app tap '＋ Machine' and paste it"
+if [ -n "${RELAY_URL:-}" ] && [ -n "${PAIR_SECRET:-}" ]; then
+  LINK="$RELAY_URL/#pair=$PAIR_SECRET"
+  [ -n "${RELAY_KEY:-}" ] && LINK="$LINK&k=$RELAY_KEY"
+  echo "  Pairing link (treat it like a password; it holds this machine's encryption key):"
+  echo
+  echo "    $LINK"
+  echo
+  if command -v qrencode >/dev/null; then qrencode -t ansiutf8 "$LINK"; else echo "  (apt install qrencode to show it as a QR code next time)"; fi
+  echo "    - first machine: open it on your phone, then Add to Home Screen"
+  echo "    - other machines: open it on the phone too, or in the app tap '＋ Machine' and paste it"
+else
+  echo "  Link for the phone app:  $URL/#token=$TOKEN"
+  echo "    - first machine: open it on your phone, then Add to Home Screen"
+  echo "    - other machines: in the app tap '＋ Machine' and paste it"
+  [ "$TS_SERVE" = 0 ] && echo "  Not reachable from your phone yet: use --relay <your worker url>, or --tailscale-serve"
+fi
 echo "  Config: $CONF"
-[ "$TS_SERVE" = 0 ] && echo "  To reach it from your phone, run:  ./install.sh --tailscale-serve   (or: sudo tailscale serve --bg $PORT)"
 echo "  Attach from a terminal any time:  tmux attach -t ${TMUX_SESSION:-agent}"
 echo "  Logs:  journalctl --user -u tab-bridge -f"
