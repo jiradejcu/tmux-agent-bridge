@@ -1,0 +1,461 @@
+// tmux-agent-bridge
+// One small server per machine. It talks to the agent ONLY through tmux,
+// and to Chrome ONLY through the DevTools protocol on localhost.
+// The phone gets a web page + one WebSocket.
+
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { fileURLToPath } from 'node:url';
+import { WebSocketServer } from 'ws';
+import puppeteer from 'puppeteer-core';
+
+const run = promisify(execFile);
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+// ---------- config (env) ----------
+const cfg = {
+  host: process.env.HOST || '127.0.0.1',
+  port: Number(process.env.PORT || 3000),
+  token: process.env.TOKEN || '',
+  session: process.env.TMUX_SESSION || 'agent',
+  chromeUrl: process.env.CHROME_URL || 'http://127.0.0.1:9222',
+  pollMs: Number(process.env.POLL_MS || 700),
+  idleMs: Number(process.env.IDLE_MS || 6000),
+  historyLines: Number(process.env.HISTORY_LINES || 400),
+  ntfyUrl: process.env.NTFY_URL || '', // e.g. https://ntfy.sh/my-secret-topic
+  notifyIdle: process.env.NOTIFY_IDLE === '1',
+  jpegQuality: Number(process.env.JPEG_QUALITY || 60),
+  maxWidth: Number(process.env.SCREENCAST_MAX_WIDTH || 900),
+  maxHeight: Number(process.env.SCREENCAST_MAX_HEIGHT || 1600),
+  waitRegex: new RegExp(
+    process.env.WAIT_REGEX ||
+      String.raw`\(y/n\)|\[y/N\]|\[Y/n\]|Do you want|proceed\?|Continue\?|Allow |Press Enter|❯\s*1\.|Esc to cancel|waiting for (your )?input`,
+    'i'
+  ),
+  name: process.env.MACHINE_NAME || (await run('hostname')).stdout.trim(),
+};
+
+if (!cfg.token) {
+  console.warn('[warn] TOKEN is empty: anyone who can reach this port controls the agent and the browser.');
+}
+
+// ---------- tmux ----------
+const tmux = (...args) => run('tmux', args, { maxBuffer: 16 * 1024 * 1024 });
+
+// keys the phone is allowed to send as tmux key names
+const ALLOWED_KEYS = new Set([
+  'Enter', 'Escape', 'C-c', 'C-d', 'C-l', 'C-r', 'C-o', 'C-t', 'Tab', 'BTab', 'Space', 'BSpace',
+  'Up', 'Down', 'Left', 'Right', 'PageUp', 'PageDown',
+  'y', 'n', '1', '2', '3', '4',
+]);
+
+async function ensureSession() {
+  try {
+    await tmux('has-session', '-t', cfg.session);
+  } catch {
+    await tmux('new-session', '-d', '-s', cfg.session, '-x', '120', '-y', '40');
+    console.log(`[tmux] created session "${cfg.session}"`);
+  }
+}
+
+async function listTargets() {
+  try {
+    const { stdout } = await tmux(
+      // tmux escapes control chars like \t in -F output, so use a printable separator
+      'list-windows', '-a', '-F', '#{session_name}:#{window_index}|~|#{window_name}|~|#{pane_current_command}'
+    );
+    return stdout.trim().split('\n').filter(Boolean).map((l) => {
+      const [id, name, cmd] = l.split('|~|');
+      return { id, name, cmd };
+    });
+  } catch {
+    return [];
+  }
+}
+
+const validTarget = (t) => typeof t === 'string' && /^[\w.\-]+:\d+$/.test(t);
+
+async function capture(target) {
+  const { stdout } = await tmux('capture-pane', '-p', '-J', '-t', target, '-S', `-${cfg.historyLines}`);
+  return stdout.replace(/\s+$/, '');
+}
+
+async function sendText(target, text, enter = true) {
+  if (text) await tmux('send-keys', '-t', target, '-l', '--', text);
+  if (enter) {
+    // tiny gap so TUIs (Claude Code, etc.) don't treat Enter as part of a paste
+    await new Promise((r) => setTimeout(r, 120));
+    await tmux('send-keys', '-t', target, 'Enter');
+  }
+}
+
+async function sendKey(target, key) {
+  if (!ALLOWED_KEYS.has(key)) throw new Error(`key not allowed: ${key}`);
+  await tmux('send-keys', '-t', target, key);
+}
+
+// ---------- notifications ----------
+async function notify(title, body) {
+  if (!cfg.ntfyUrl) return;
+  try {
+    await fetch(cfg.ntfyUrl, { method: 'POST', headers: { Title: title, Tags: 'robot' }, body });
+  } catch (e) {
+    console.warn('[ntfy]', e.message);
+  }
+}
+
+// ---------- pane watchers ----------
+// One watcher per tmux target. The default session's first window is always
+// watched (so notifications work while your phone is closed); others only
+// while someone is looking at them.
+class Watcher {
+  constructor(target, pinned = false) {
+    this.target = target;
+    this.pinned = pinned;
+    this.subs = new Set();
+    this.text = '';
+    this.status = 'unknown';
+    this.lastChange = Date.now();
+    this.timer = setInterval(() => this.tick().catch(() => {}), cfg.pollMs);
+    this.tick().catch(() => {});
+  }
+  async tick() {
+    let text;
+    try {
+      text = await capture(this.target);
+    } catch {
+      this.setStatus('gone');
+      return;
+    }
+    const now = Date.now();
+    if (text !== this.text) {
+      this.text = text;
+      this.lastChange = now;
+      this.broadcast({ type: 'pane', target: this.target, text });
+      this.setStatus('working');
+      return;
+    }
+    if (now - this.lastChange >= cfg.idleMs) {
+      // only the last few non-blank lines: a prompt that already scrolled up is answered
+      const tail = text.split('\n').filter((l) => l.trim()).slice(-6).join('\n');
+      this.setStatus(cfg.waitRegex.test(tail) ? 'waiting' : 'idle');
+    }
+  }
+  setStatus(s) {
+    if (s === this.status) return;
+    const prev = this.status;
+    this.status = s;
+    this.broadcast({ type: 'status', target: this.target, status: s });
+    if (prev === 'working' && (s === 'waiting' || (s === 'idle' && cfg.notifyIdle))) {
+      const tail = this.text.split('\n').filter((l) => l.trim()).slice(-4).join('\n');
+      notify(`${cfg.name} ${this.target}: ${s === 'waiting' ? 'needs you' : 'idle'}`, tail || s);
+    }
+  }
+  broadcast(msg) {
+    const data = JSON.stringify(msg);
+    for (const ws of this.subs) if (ws.readyState === 1) ws.send(data);
+  }
+  unsubscribe(ws) {
+    this.subs.delete(ws);
+    if (!this.pinned && this.subs.size === 0) {
+      clearInterval(this.timer);
+      watchers.delete(this.target);
+    }
+  }
+}
+const watchers = new Map();
+function watcher(target, pinned = false) {
+  let w = watchers.get(target);
+  if (!w) {
+    w = new Watcher(target, pinned);
+    watchers.set(target, w);
+  }
+  return w;
+}
+
+// ---------- Chrome screencast ----------
+class Browser {
+  constructor() {
+    this.browser = null;
+    this.page = null;
+    this.cdp = null;
+    this.viewers = new Set();
+    this.meta = { deviceWidth: 0, deviceHeight: 0 };
+    this.connecting = null;
+  }
+  get connected() {
+    return !!this.browser?.connected;
+  }
+  async connect() {
+    if (this.connected) return;
+    if (this.connecting) return this.connecting;
+    this.connecting = (async () => {
+      this.browser = await puppeteer.connect({ browserURL: cfg.chromeUrl, defaultViewport: null });
+      this.browser.on('disconnected', () => {
+        this.browser = this.page = this.cdp = null;
+        this.send({ type: 'browser', connected: false });
+      });
+      const tabsChanged = () => this.sendTabs().catch(() => {});
+      this.browser.on('targetcreated', tabsChanged);
+      this.browser.on('targetchanged', tabsChanged);
+      this.browser.on('targetdestroyed', async (t) => {
+        if (this.page && t === this.page.target()) {
+          this.page = this.cdp = null;
+          await this.selectTab(0).catch(() => {});
+        }
+        tabsChanged();
+      });
+      const pages = await this.pages();
+      if (!pages.length) await this.browser.newPage();
+      await this.selectTab(0);
+    })();
+    try {
+      await this.connecting;
+    } finally {
+      this.connecting = null;
+    }
+  }
+  async pages() {
+    const pages = await this.browser.pages();
+    return pages.filter((p) => !p.url().startsWith('devtools://'));
+  }
+  async selectTab(index) {
+    const pages = await this.pages();
+    const page = pages[index] || pages[0];
+    if (!page) return;
+    await this.stopCast();
+    this.page = page;
+    this.cdp = await page.createCDPSession();
+    this.cdp.on('Page.screencastFrame', ({ data, metadata, sessionId }) => {
+      this.meta = metadata;
+      this.cdp?.send('Page.screencastFrameAck', { sessionId }).catch(() => {});
+      const msg = JSON.stringify({ type: 'frame', data, w: metadata.deviceWidth, h: metadata.deviceHeight });
+      for (const ws of this.viewers) {
+        // drop frames for slow phones instead of queueing them
+        if (ws.readyState === 1 && ws.bufferedAmount < 1_500_000) ws.send(msg);
+      }
+    });
+    await page.bringToFront().catch(() => {});
+    if (this.viewers.size) await this.startCast();
+    await this.sendTabs();
+  }
+  async startCast() {
+    if (!this.cdp) return;
+    await this.cdp.send('Page.startScreencast', {
+      format: 'jpeg',
+      quality: cfg.jpegQuality,
+      maxWidth: cfg.maxWidth,
+      maxHeight: cfg.maxHeight,
+      everyNthFrame: 1,
+    });
+  }
+  async stopCast() {
+    if (this.cdp) {
+      await this.cdp.send('Page.stopScreencast').catch(() => {});
+      await this.cdp.detach().catch(() => {});
+    }
+  }
+  async addViewer(ws) {
+    this.viewers.add(ws);
+    try {
+      await this.connect();
+      this.send({ type: 'browser', connected: true });
+      if (this.viewers.size === 1) await this.startCast();
+      else await this.sendTabs();
+    } catch (e) {
+      ws.send(JSON.stringify({ type: 'browser', connected: false, error: `Chrome not reachable at ${cfg.chromeUrl}: ${e.message}` }));
+    }
+  }
+  async removeViewer(ws) {
+    this.viewers.delete(ws);
+    if (!this.viewers.size && this.cdp) await this.cdp.send('Page.stopScreencast').catch(() => {});
+  }
+  async sendTabs() {
+    if (!this.connected) return;
+    const pages = await this.pages();
+    const tabs = await Promise.all(
+      pages.map(async (p) => ({ title: await p.title().catch(() => ''), url: p.url() }))
+    );
+    this.send({ type: 'tabs', tabs, current: pages.indexOf(this.page) });
+  }
+  send(msg) {
+    const data = JSON.stringify(msg);
+    for (const ws of this.viewers) if (ws.readyState === 1) ws.send(data);
+  }
+  // phone sends x/y as 0..1 of the frame, we map to CSS pixels
+  xy(m) {
+    return {
+      x: Math.max(0, Math.min(1, +m.x || 0)) * this.meta.deviceWidth,
+      y: Math.max(0, Math.min(1, +m.y || 0)) * this.meta.deviceHeight,
+    };
+  }
+  async input(m) {
+    if (!this.cdp || !this.page) throw new Error('browser not connected');
+    const c = this.cdp;
+    switch (m.type) {
+      case 'tap': {
+        const { x, y } = this.xy(m);
+        await c.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
+        await c.send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 });
+        await c.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 });
+        break;
+      }
+      case 'scroll': {
+        const { x, y } = this.xy(m);
+        await c.send('Input.dispatchMouseEvent', {
+          type: 'mouseWheel', x, y, deltaX: +m.dx || 0, deltaY: +m.dy || 0,
+        });
+        break;
+      }
+      case 'btext':
+        await c.send('Input.insertText', { text: String(m.text || '') });
+        break;
+      case 'bkey': {
+        const keys = new Set(['Enter', 'Backspace', 'Tab', 'Escape', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight']);
+        if (!keys.has(m.key)) throw new Error('key not allowed');
+        await this.page.keyboard.press(m.key);
+        break;
+      }
+      case 'nav': {
+        let url = String(m.url || '').trim();
+        if (!url) return;
+        if (!/^[a-z][\w+.-]*:/i.test(url)) {
+          url = /\s/.test(url) || !url.includes('.')
+            ? `https://www.google.com/search?q=${encodeURIComponent(url)}`
+            : `https://${url}`;
+        }
+        this.page.goto(url, { timeout: 30000 }).catch(() => {});
+        break;
+      }
+      case 'back': this.page.goBack().catch(() => {}); break;
+      case 'forward': this.page.goForward().catch(() => {}); break;
+      case 'reload': this.page.reload().catch(() => {}); break;
+      case 'tab': await this.selectTab(Number(m.index) || 0); break;
+      case 'newtab': {
+        const p = await this.browser.newPage();
+        const pages = await this.pages();
+        await this.selectTab(pages.indexOf(p));
+        break;
+      }
+      default:
+        throw new Error(`unknown browser message ${m.type}`);
+    }
+  }
+}
+const chrome = new Browser();
+
+// ---------- HTTP (static UI) ----------
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.json': 'application/json', '.webmanifest': 'application/manifest+json' };
+const publicDir = path.join(__dirname, 'public');
+
+const server = http.createServer((req, res) => {
+  const url = new URL(req.url, 'http://x');
+  let file = path.normalize(path.join(publicDir, url.pathname === '/' ? 'index.html' : url.pathname));
+  if (!file.startsWith(publicDir)) {
+    res.writeHead(403).end();
+    return;
+  }
+  fs.readFile(file, (err, buf) => {
+    if (err) {
+      res.writeHead(404).end('not found');
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-cache' });
+    res.end(buf);
+  });
+});
+
+// ---------- WebSocket ----------
+const safeEqual = (a, b) => {
+  const x = Buffer.from(String(a)), y = Buffer.from(String(b));
+  return x.length === y.length && crypto.timingSafeEqual(x, y);
+};
+
+const wss = new WebSocketServer({ noServer: true, maxPayload: 1024 * 1024 });
+server.on('upgrade', (req, socket, head) => {
+  const url = new URL(req.url, 'http://x');
+  if (url.pathname !== '/ws' || (cfg.token && !safeEqual(url.searchParams.get('token') || '', cfg.token))) {
+    socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
+    socket.destroy();
+    return;
+  }
+  wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws));
+});
+
+wss.on('connection', async (ws) => {
+  let current = null; // Watcher
+  const reply = (m) => ws.readyState === 1 && ws.send(JSON.stringify(m));
+  const fail = (e) => reply({ type: 'error', message: e.message || String(e) });
+
+  const subscribe = async (target) => {
+    if (!validTarget(target)) throw new Error('bad target');
+    if (current) current.unsubscribe(ws);
+    current = watcher(target);
+    current.subs.add(ws);
+    reply({ type: 'pane', target, text: current.text || (await capture(target).catch(() => '')) });
+    reply({ type: 'status', target, status: current.status });
+  };
+
+  const targets = await listTargets();
+  reply({ type: 'hello', name: cfg.name, targets, session: cfg.session });
+  const first = targets.find((t) => t.id.startsWith(`${cfg.session}:`)) || targets[0];
+  if (first) await subscribe(first.id).catch(fail);
+
+  ws.on('message', async (raw) => {
+    let m;
+    try {
+      m = JSON.parse(raw);
+    } catch {
+      return;
+    }
+    try {
+      switch (m.type) {
+        case 'subscribe': await subscribe(m.target); break;
+        case 'targets': reply({ type: 'targets', targets: await listTargets() }); break;
+        case 'send':
+          if (!current) throw new Error('no tmux target');
+          await sendText(current.target, String(m.text ?? ''), m.enter !== false);
+          break;
+        case 'key':
+          if (!current) throw new Error('no tmux target');
+          await sendKey(current.target, m.key);
+          break;
+        case 'newwindow': {
+          const name = String(m.name || 'agent').replace(/[^\w.-]/g, '').slice(0, 30) || 'agent';
+          await tmux('new-window', '-t', `${cfg.session}:`, '-n', name);
+          const ts = await listTargets();
+          reply({ type: 'targets', targets: ts });
+          const t = ts.filter((x) => x.id.startsWith(`${cfg.session}:`)).pop();
+          if (t) await subscribe(t.id);
+          break;
+        }
+        case 'browser':
+          if (m.on) await chrome.addViewer(ws);
+          else await chrome.removeViewer(ws);
+          break;
+        default:
+          await chrome.input(m);
+      }
+    } catch (e) {
+      fail(e);
+    }
+  });
+
+  ws.on('close', () => {
+    current?.unsubscribe(ws);
+    chrome.removeViewer(ws);
+  });
+});
+
+// ---------- start ----------
+await ensureSession();
+const pinned = (await listTargets()).find((t) => t.id.startsWith(`${cfg.session}:`));
+if (pinned) watcher(pinned.id, true);
+
+server.listen(cfg.port, cfg.host, () => {
+  console.log(`[bridge] ${cfg.name} listening on http://${cfg.host}:${cfg.port}  (tmux session "${cfg.session}", chrome ${cfg.chromeUrl})`);
+});

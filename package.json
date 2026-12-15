@@ -1,0 +1,18 @@
+{
+  "name": "tmux-agent-bridge",
+  "version": "0.1.0",
+  "description": "Control an AI agent running in tmux, and watch/drive its Chrome, from a phone browser.",
+  "type": "module",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "license": "MIT",
+  "dependencies": {
+    "puppeteer-core": "^24.0.0",
+    "ws": "^8.18.0"
+  }
+}

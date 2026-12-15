@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="theme-color" content="#0f1115">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon.svg">
+  <title>Agent</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <select id="target" aria-label="tmux window"></select>
+    <span id="status" class="pill">…</span>
+    <span class="spacer"></span>
+    <button id="toggleBrowser" class="ghost" aria-pressed="false" title="Show browser">Browser</button>
+    <button id="menuBtn" class="ghost" aria-label="Menu">⋯</button>
+  </header>
+
+  <div id="menu" hidden>
+    <button data-act="newwindow">New tmux window</button>
+    <button data-act="wrap">Toggle line wrap</button>
+    <button data-act="font+">Text bigger</button>
+    <button data-act="font-">Text smaller</button>
+    <button data-act="logout">Forget token</button>
+  </div>
+
+  <section id="browser" hidden>
+    <div class="bbar">
+      <button data-b="back" aria-label="Back">‹</button>
+      <button data-b="reload" aria-label="Reload">↻</button>
+      <form id="urlForm"><input id="url" inputmode="url" autocapitalize="off" autocomplete="off" spellcheck="false" placeholder="URL or search"></form>
+      <select id="tabs" aria-label="Tabs"></select>
+      <button data-b="newtab" aria-label="New tab">＋</button>
+      <button id="fullBtn" aria-label="Expand">⤢</button>
+    </div>
+    <div id="screenWrap">
+      <canvas id="screen"></canvas>
+      <div id="screenMsg">Connecting to Chrome…</div>
+    </div>
+    <form id="btypeForm" class="btype">
+      <input id="btype" placeholder="Type into page…" autocomplete="off" autocapitalize="off">
+      <button type="submit">Type</button>
+      <button type="button" data-bk="Enter">⏎</button>
+      <button type="button" data-bk="Backspace">⌫</button>
+      <button type="button" data-bk="Tab">⇥</button>
+    </form>
+  </section>
+
+  <main id="term" class="wrap"></main>
+
+  <footer>
+    <div class="keys">
+      <button data-k="Enter">⏎</button>
+      <button data-k="Escape">Esc</button>
+      <button data-k="y">y</button>
+      <button data-k="n">n</button>
+      <button data-k="1">1</button>
+      <button data-k="2">2</button>
+      <button data-k="3">3</button>
+      <button data-k="Up">↑</button>
+      <button data-k="Down">↓</button>
+      <button data-k="Tab">Tab</button>
+      <button data-k="BTab">⇧Tab</button>
+      <button data-k="C-c" class="danger">^C</button>
+      <button data-k="C-d">^D</button>
+    </div>
+    <form id="chat">
+      <textarea id="msg" rows="1" placeholder="Message the agent…" enterkeyhint="send"></textarea>
+      <button type="submit" id="sendBtn">Send</button>
+    </form>
+  </footer>
+
+  <div id="toast" hidden></div>
+  <script src="app.js"></script>
+</body>
+</html>
