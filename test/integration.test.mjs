@@ -43,6 +43,9 @@ async function until(fn, ms = 20000, what = 'condition') {
 const typeLine = (sock, line) => { tmux(sock, 'send-keys', '-t', 'agent:0', '-l', line); tmux(sock, 'send-keys', '-t', 'agent:0', 'Enter'); };
 const FAKE_PROMPT = `bash -c 'read -p "Do you want to proceed? (y/n) " a; echo "answer=$a"'`;
 
+// beta runs without a locale: tmux then rewrites control characters in its output,
+// which once made the bridge's info line leak onto the screen ("\\00147 34 26")
+const NO_LOCALE = { LANG: '', LC_ALL: '', LC_CTYPE: '' };
 function startBridge(name, sock, secret, extra = {}) {
   const p = spawn(process.execPath, ['server.js'], {
     cwd: ROOT,
@@ -89,7 +92,7 @@ before(async () => {
   }
   httpA = await freePort();
   startBridge('alpha', sockA, secretA, { LOCAL_HTTP: '1', HOST: '127.0.0.1', PORT: String(httpA), TOKEN });
-  bridgeB = startBridge('beta', sockB, secretB);
+  bridgeB = startBridge('beta', sockB, secretB, NO_LOCALE);
   try {
     await until(async () => procs.filter((p) => /\[relay\] connected/.test(p.log)).length === 2, 45000, 'bridges connected');
   } catch (e) {
@@ -167,7 +170,10 @@ t('chat to a second machine', async () => {
   assert.equal((await p.next((m) => m.type === 'hello')).name, 'beta');
   await p.send({ type: 'subscribe', target: 'agent:0' });
   await p.send({ type: 'send', text: 'echo hello-$((6*7))' });
-  await p.next((m) => m.type === 'pane' && /hello-42/.test(m.text), 10000);
+  const pane = await p.next((m) => m.type === 'pane' && /hello-42/.test(m.text), 10000);
+  // the bridge's pane-size line stays out of the pane, and the size parses
+  assert.doesNotMatch(pane.text, /@@tab-info|\\001|\x01/);
+  assert.ok(pane.w > 0 && pane.h > 0, `pane size ${pane.w}x${pane.h}`);
   p.close();
 });
 
@@ -200,7 +206,7 @@ t('machine offline and back', async () => {
   await p.next((m) => m.type === 'hello');
   bridgeB.kill();
   await p.next((m) => m.type === '_agent' && m.online === false, 10000);
-  bridgeB = startBridge('beta', sockB, secretB);
+  bridgeB = startBridge('beta', sockB, secretB, NO_LOCALE);
   await p.next((m) => m.type === '_agent' && m.online === true, 15000);
   assert.equal((await p.next((m) => m.type === 'hello', 10000)).name, 'beta');
   p.close();

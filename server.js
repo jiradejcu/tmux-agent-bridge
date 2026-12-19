@@ -124,7 +124,7 @@ async function ensureSession() {
   try {
     await tmux('has-session', '-t', cfg.session);
   } catch {
-    await tmux('new-session', '-d', '-s', cfg.session, '-x', '120', '-y', '40');
+    await tmux('new-session', '-d', '-s', cfg.session, '-x', '120', '-y', '40', '-c', process.env.AGENT_DIR || process.env.HOME || '/');
     console.log(`[tmux] created session "${cfg.session}"`);
   }
 }
@@ -147,14 +147,19 @@ async function listTargets() {
 const validTarget = (t) => typeof t === 'string' && /^[\w.\-]+:\d+$/.test(t);
 
 // The pane with its colors (-e: SGR escapes), plus its size and cursor, in one tmux call.
-const INFO = '\x01#{pane_width} #{pane_height} #{cursor_x} #{cursor_y} #{window_width} #{window_height} #{alternate_on} #{mouse_any_flag} #{mouse_sgr_flag}';
+// The info line starts with a printable marker: tmux rewrites control characters in
+// format output depending on the locale (\x01 came out as "\001" or "_"), and then the
+// line leaked onto the screen as "\00147 34 26".
+const MARK = `@@tab-info-${crypto.randomBytes(6).toString('hex')}@@`;
+const INFO = MARK + '#{pane_width} #{pane_height} #{cursor_x} #{cursor_y} #{window_width} #{window_height} #{alternate_on} #{mouse_any_flag} #{mouse_sgr_flag}';
 async function capture(target) {
   const { stdout } = await tmux(
     'capture-pane', '-p', '-e', '-J', '-t', target, '-S', `-${cfg.historyLines}`, ';',
     'display-message', '-p', '-t', target, INFO
   );
-  const cut = stdout.lastIndexOf('\x01');
-  const [w, h, cx, cy, ww, wh, alt, mouse, sgr] = stdout.slice(cut + 1).trim().split(' ').map(Number);
+  const cut = stdout.lastIndexOf(MARK);
+  if (cut < 0) throw new Error('tmux info line missing');
+  const [w, h, cx, cy, ww, wh, alt, mouse, sgr] = stdout.slice(cut + MARK.length).trim().split(' ').map(Number);
   // trailing blank lines (and the color resets tmux puts on them) aren't content
   const ansi = stdout.slice(0, cut).replace(/(?:\s|\x1b\[[0-9;:]*m)+$/, '');
   return { ansi, text: stripAnsi(ansi), w, h, cx, cy, ww, wh, alt: !!alt, mouse: !!mouse, sgr: !!sgr };
