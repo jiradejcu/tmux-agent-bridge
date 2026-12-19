@@ -45,7 +45,7 @@ command -v apt-get >/dev/null || { echo "This installer supports Debian/Ubuntu (
 
 # ---- packages ----
 need=()
-for p in tmux curl git; do command -v "$p" >/dev/null || need+=("$p"); done
+for p in tmux curl git qrencode; do command -v "$p" >/dev/null || need+=("$p"); done
 if [ ${#need[@]} -gt 0 ]; then
   say "Installing ${need[*]}"
   $SUDO apt-get update -qq && $SUDO apt-get install -y -qq "${need[@]}"
@@ -201,15 +201,10 @@ fi
 echo
 say "Done."
 if [ -n "${RELAY_URL:-}" ] && [ -n "${PAIR_SECRET:-}" ]; then
-  LINK="$RELAY_URL/#pair=$PAIR_SECRET"
-  [ -n "${RELAY_KEY:-}" ] && LINK="$LINK&k=$RELAY_KEY"
-  echo "  Pairing link (treat it like a password; it holds this machine's encryption key):"
-  echo
-  echo "    $LINK"
-  echo
-  if command -v qrencode >/dev/null; then qrencode -t ansiutf8 "$LINK"; else echo "  (apt install qrencode to show it as a QR code next time)"; fi
+  "$APP_DIR/bin/pair-link.sh"
+  echo "  Show it again any time:  $APP_DIR/bin/pair-link.sh"
   echo "    - first machine: open it on your phone, then Add to Home Screen"
-  echo "    - other machines: open it on the phone too, or in the app tap '＋ Machine' and paste it"
+  echo "    - other machines: in the app tap '＋ Machine' and paste it (or scan it on Android)"
 else
   echo "  Link for the phone app:  $URL/#token=$TOKEN"
   echo "    - first machine: open it on your phone, then Add to Home Screen"
