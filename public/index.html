@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
   <meta name="theme-color" content="#0f1115">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
@@ -34,23 +34,40 @@
   <!-- ============ SESSION: one agent ============ -->
   <div id="session" class="view" hidden>
     <header>
-      <button id="backBtn" class="ghost" aria-label="All agents">‹</button>
-      <div class="titles">
-        <div id="sMachine" class="sub"></div>
-        <select id="target" aria-label="tmux window"></select>
-      </div>
+      <button id="backBtn" class="ghost icon" aria-label="All agents">‹</button>
+      <button id="titleBtn" class="ghost titles" aria-label="Switch agent">
+        <span id="sName"></span>
+        <span id="sMachine" class="sub"></span>
+      </button>
       <span id="status" class="pill">…</span>
-      <span class="spacer"></span>
-      <button id="toggleBrowser" class="ghost" aria-pressed="false">Browser</button>
-      <button class="ghost menuBtn" data-menu="sessMenu" aria-label="Menu">⋯</button>
+      <button id="toggleBrowser" class="ghost icon" aria-pressed="false" aria-label="Browser">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M3 9h18M7 6.5h.01M10 6.5h.01"/></svg>
+      </button>
+      <button class="ghost menuBtn icon" data-menu="sessMenu" aria-label="Menu">⋯</button>
     </header>
     <div id="sessMenu" class="menu" hidden>
+      <div class="mlabel">Width</div>
+      <div class="seg">
+        <button data-mode="phone" title="Resize the tmux window to this screen while you look at it">Phone</button>
+        <button data-mode="fit" title="Keep the window's size; shrink text to fit">Fit</button>
+        <button data-mode="pan" title="Keep the window's size; scroll sideways">Pan</button>
+      </div>
+      <div class="mlabel">Text</div>
+      <div class="seg">
+        <button data-act="font-" aria-label="Smaller text">A−</button>
+        <span id="fontSize"></span>
+        <button data-act="font+" aria-label="Bigger text">A+</button>
+      </div>
+      <div class="mlabel">Theme</div>
+      <div class="seg">
+        <button data-theme="system">Auto</button>
+        <button data-theme="dark">Dark</button>
+        <button data-theme="light">Light</button>
+      </div>
+      <hr>
       <button data-act="newwindow">New window</button>
       <button data-act="newagent">New window + start agent</button>
       <button data-act="killwindow" class="danger">Close this window</button>
-      <button data-act="wrap">Toggle line wrap</button>
-      <button data-act="font+">Text bigger</button>
-      <button data-act="font-">Text smaller</button>
     </div>
 
     <section id="browser" hidden>
@@ -75,30 +92,45 @@
       </form>
     </section>
 
-    <main id="term" class="wrap"></main>
+    <div id="termWrap">
+      <main id="term"></main>
+      <button id="jump" hidden aria-label="Jump to latest output">↓</button>
+    </div>
 
     <footer>
+      <div id="choices" hidden></div>
       <div class="keys">
-        <button data-k="Enter">⏎</button>
         <button data-k="Escape">Esc</button>
-        <button data-k="y">y</button>
-        <button data-k="n">n</button>
-        <button data-k="1">1</button>
-        <button data-k="2">2</button>
-        <button data-k="3">3</button>
-        <button data-k="Up">↑</button>
-        <button data-k="Down">↓</button>
         <button data-k="Tab">Tab</button>
         <button data-k="BTab">⇧Tab</button>
-        <button data-k="C-c" class="danger">^C</button>
-        <button data-k="C-d">^D</button>
+        <button data-mod="ctrl" aria-pressed="false">Ctrl</button>
+        <button data-mod="alt" aria-pressed="false">Alt</button>
+        <button data-k="Left" aria-label="Left">←</button>
+        <button data-k="Up" aria-label="Up">↑</button>
+        <button data-k="Down" aria-label="Down">↓</button>
+        <button data-k="Right" aria-label="Right">→</button>
+        <button data-k="Enter" aria-label="Enter">⏎</button>
+        <button data-k="C-c" class="danger" aria-label="Control C">^C</button>
+        <button data-k="PageUp">PgUp</button>
+        <button data-k="PageDown">PgDn</button>
+        <button data-k="Home">Home</button>
+        <button data-k="End">End</button>
+        <button data-k="C-d" aria-label="Control D">^D</button>
       </div>
       <form id="chat">
+        <button type="button" id="liveBtn" class="ghost" aria-pressed="false" title="Live: every key goes straight to the pane">Live</button>
         <textarea id="msg" rows="1" placeholder="Message the agent…" enterkeyhint="send"></textarea>
-        <button type="submit" id="sendBtn">Send</button>
+        <button type="submit" id="sendBtn" aria-label="Send">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor"><path d="M3.4 20.4 21 12 3.4 3.6 3.4 10l12.6 2-12.6 2z"/></svg>
+        </button>
       </form>
     </footer>
   </div>
+
+  <dialog id="switcher" class="sheet">
+    <div class="grab"></div>
+    <div id="swList"></div>
+  </dialog>
 
   <!-- ============ add / edit machine ============ -->
   <dialog id="machineDlg">

@@ -1,0 +1,100 @@
+history line 55: the quick brown fox jumps over the lazy dog, then keeps running across the whole width of a wide termin
+al window
+history line 56: the quick brown fox jumps over the lazy dog, then keeps running across the whole width of a wide termin
+al window
+history line 57: the quick brown fox jumps over the lazy dog, then keeps running across the whole width of a wide termin
+al window
+history line 58: the quick brown fox jumps over the lazy dog, then keeps running across the whole width of a wide termin
+al window
+history line 59: the quick brown fox jumps over the lazy dog, then keeps running across the whole width of a wide termin
+al window
+history line 60: the quick brown fox jumps over the lazy dog, then keeps running across the whole width of a wide termin
+al window
+
+ ▐▛███▛█   Claude Code v2.1.353
+▝▜██████▀  Opus 5.5 · Claude Max
+ ▝▝   ▝▝   ~/proj
+
+
+❯ Use the Bash tool to run exactly: ls -la
+
+● Listing files in current directory
+  ⎿  $ ls -la
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ Bash command
+ List files in current directory
+
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ ls -la
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+
+ Rule Bash from command line arguments says to ask.
+ /permissions to update rules
+
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. No
+
+ tab to amend · ctrl+x r to report unwanted prompt · esc to cancel
+you pressed: b
+user@host:~/proj$ ash /tmp/colors.sh
+Command 'ash' not found, but can be installed with:
+sudo apt install ash
+user@host:~/proj
+user@host:~/proj$ ^C
+user@host:~/proj$ clear; claude --permission-mode default 'Run the shell command: ls -la
+~/proj/public  (use the Bash tool, then summarize in 3 bullet points)'
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ Trust this folder?
+
+ ~/proj
+
+ Files here can run code without asking. Learn more: https://code.claude.com/docs/en/permissions
+
+ ❯ No, exit
+   Yes, I trust this folder
+
+ enter to confirm · esc to cancel
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

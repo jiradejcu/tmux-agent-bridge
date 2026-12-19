@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { EventEmitter } from 'node:events';
 import WebSocket, { WebSocketServer } from 'ws';
 import puppeteer from 'puppeteer-core';
-import { classify, strongPrompt, summary, activity, makeConfig } from './status.js';
+import { classify, strongPrompt, summary, activity, makeConfig, choices, stripAnsi } from './status.js';
 import { PushStore } from './webpush.js';
 
 const run = promisify(execFile);
@@ -58,12 +58,9 @@ if (!cfg.token && cfg.localHttp) {
 const tmuxSock = process.env.TMUX_SOCKET ? ['-L', process.env.TMUX_SOCKET] : [];
 const tmux = (...args) => run('tmux', [...tmuxSock, ...args], { maxBuffer: 16 * 1024 * 1024 });
 
-// keys the phone is allowed to send as tmux key names
-const ALLOWED_KEYS = new Set([
-  'Enter', 'Escape', 'C-c', 'C-d', 'C-l', 'C-r', 'C-o', 'C-t', 'Tab', 'BTab', 'Space', 'BSpace',
-  'Up', 'Down', 'Left', 'Right', 'PageUp', 'PageDown',
-  'y', 'n', '1', '2', '3', '4',
-]);
+// keys the phone may send as tmux key names: letters/digits, named keys, with Ctrl/Alt
+// (C-x, M-x, M-Left …); never arbitrary strings, which tmux could read as commands
+const KEY_RE = /^(?:C-|M-){0,2}(?:[a-z0-9]|Enter|Escape|Tab|BTab|Space|BSpace|Up|Down|Left|Right|PageUp|PageDown|Home|End|DC)$/;
 
 async function ensureSession() {
   try {
@@ -91,9 +88,18 @@ async function listTargets() {
 
 const validTarget = (t) => typeof t === 'string' && /^[\w.\-]+:\d+$/.test(t);
 
+// The pane with its colors (-e: SGR escapes), plus its size and cursor, in one tmux call.
+const INFO = '\x01#{pane_width} #{pane_height} #{cursor_x} #{cursor_y} #{window_width} #{window_height}';
 async function capture(target) {
-  const { stdout } = await tmux('capture-pane', '-p', '-J', '-t', target, '-S', `-${cfg.historyLines}`);
-  return stdout.replace(/\s+$/, '');
+  const { stdout } = await tmux(
+    'capture-pane', '-p', '-e', '-J', '-t', target, '-S', `-${cfg.historyLines}`, ';',
+    'display-message', '-p', '-t', target, INFO
+  );
+  const cut = stdout.lastIndexOf('\x01');
+  const [w, h, cx, cy, ww, wh] = stdout.slice(cut + 1).trim().split(' ').map(Number);
+  // trailing blank lines (and the color resets tmux puts on them) aren't content
+  const ansi = stdout.slice(0, cut).replace(/(?:\s|\x1b\[[0-9;:]*m)+$/, '');
+  return { ansi, text: stripAnsi(ansi), w, h, cx, cy, ww, wh };
 }
 
 async function sendText(target, text, enter = true) {
@@ -106,8 +112,47 @@ async function sendText(target, text, enter = true) {
 }
 
 async function sendKey(target, key) {
-  if (!ALLOWED_KEYS.has(key)) throw new Error(`key not allowed: ${key}`);
+  if (typeof key !== 'string' || !KEY_RE.test(key)) throw new Error(`key not allowed: ${key}`);
   await tmux('send-keys', '-t', target, key);
+}
+
+// ---------- fitting a window to the phone ----------
+// A phone in "phone width" mode asks for its own columns/rows while it looks at a
+// window: TUIs like Claude Code then redraw for a 45-column screen instead of being
+// wrapped. The window's own size comes back when no phone is looking any more.
+const fitted = new Map(); // target -> { w, h, by: Set<client>, timer }
+async function fitWindow(target, client, cols, rows) {
+  cols = Math.max(20, Math.min(400, Math.round(cols) || 0));
+  rows = Math.max(5, Math.min(200, Math.round(rows) || 0));
+  let f = fitted.get(target);
+  if (!f) {
+    const { stdout } = await tmux('display-message', '-p', '-t', target, '#{window_width} #{window_height}');
+    const [w, h] = stdout.trim().split(' ').map(Number);
+    f = { w, h, by: new Set() };
+    fitted.set(target, f);
+  }
+  clearTimeout(f.timer);
+  f.by.add(client);
+  await tmux('resize-window', '-t', target, '-x', String(cols), '-y', String(rows));
+}
+// the phone left: give the window its size back (after a moment, so switching
+// between agents or a brief reconnect doesn't make every TUI redraw twice)
+function unfitWindow(target, client, delay = 2500) {
+  const f = fitted.get(target);
+  if (!f || !f.by.delete(client) || f.by.size) return;
+  clearTimeout(f.timer);
+  f.timer = setTimeout(() => restoreWindow(target), delay);
+}
+async function restoreWindow(target) {
+  const f = fitted.get(target);
+  if (!f || f.by.size) return;
+  fitted.delete(target);
+  // back to the old size, then let tmux size it from attached clients again (if any)
+  await tmux('resize-window', '-t', target, '-x', String(f.w), '-y', String(f.h)).catch(() => {});
+  await tmux('set-option', '-w', '-u', '-t', target, 'window-size').catch(() => {});
+}
+async function restoreAll() {
+  for (const [t, f] of fitted) { clearTimeout(f.timer); f.by.clear(); await restoreWindow(t); }
 }
 
 // ---------- notifications ----------
@@ -153,18 +198,21 @@ class Watcher {
     clearTimeout(this.timer);
   }
   async tick() {
-    let text;
+    let cap;
     try {
-      text = await capture(this.target);
+      cap = await capture(this.target);
     } catch {
       this.setStatus('gone');
       return;
     }
+    const { text } = cap;
     const now = Date.now();
     const first = this.status === 'unknown';
-    if (text !== this.text) {
+    if (cap.ansi !== this.cap?.ansi || cap.w !== this.cap?.w || cap.h !== this.cap?.h) {
+      this.cap = cap;
       this.text = text;
-      this.broadcast({ type: 'pane', target: this.target, text });
+      this.choices = choices(text);
+      this.broadcast(this.paneMsg());
       overviewSoon();
     }
     // "activity" ignores blinking glyphs (Claude Code blinks ● on a tool call waiting for permission)
@@ -181,6 +229,10 @@ class Watcher {
     if (first || now - this.lastChange >= cfg.idleMs || now - (this.promptSince ?? Infinity) >= cfg.promptMs) {
       this.setStatus(classify(text, cfg.detect));
     }
+  }
+  paneMsg() {
+    const c = this.cap || { ansi: '', w: 0, h: 0 };
+    return { type: 'pane', target: this.target, text: c.ansi, ansi: true, w: c.w, h: c.h, cx: c.cx, cy: c.cy, choices: this.choices || [] };
   }
   setStatus(s) {
     if (s === this.status) return;
@@ -465,6 +517,7 @@ function handleClient(ws) {
   ws.on('pong', () => (ws.isAlive = true));
 
   const unsubscribe = () => {
+    if (current) unfitWindow(current.target, ws);
     current?.subs.delete(ws);
     current = null;
   };
@@ -476,7 +529,8 @@ function handleClient(ws) {
     unsubscribe();
     current = w;
     w.subs.add(ws);
-    reply({ type: 'pane', target, text: w.text || (await capture(target).catch(() => '')) });
+    if (!w.cap) await w.tick().catch(() => {});
+    reply(w.paneMsg());
     reply({ type: 'status', target, status: w.status });
   };
 
@@ -501,7 +555,13 @@ function handleClient(ws) {
           break;
         case 'key':
           if (!current) throw new Error('open an agent first');
-          await sendKey(current.target, m.key);
+          for (const k of [].concat(m.keys || m.key)) await sendKey(current.target, k);
+          break;
+        case 'resize': // { cols, rows } while viewing, or { cols: 0 } to give the window its size back
+          if (!current) throw new Error('open an agent first');
+          if (m.cols) await fitWindow(current.target, ws, m.cols, m.rows);
+          else unfitWindow(current.target, ws, 0);
+          await current.tick().catch(() => {});
           break;
         case 'newwindow': {
           const name = String(m.name || 'agent').replace(/[^\w.-]/g, '').slice(0, 30) || 'agent';
@@ -522,6 +582,7 @@ function handleClient(ws) {
         }
         case 'push-sub': // { sub: PushSubscription JSON, vapid: private JWK, sender: app origin, mid }
           push.add(m);
+          console.log(`[push] subscription from ${new URL(m.sub.endpoint).host} (app at ${m.sender}); ${push.subs.length} on file`);
           reply({ type: 'push-ok', subs: push.subs.length });
           break;
         case 'push-unsub':
@@ -561,6 +622,14 @@ setInterval(() => {
 }, 25000);
 
 // ---------- start ----------
+// give fitted windows their size back when the bridge stops (systemctl restart, Ctrl-C)
+for (const sig of ['SIGTERM', 'SIGINT']) {
+  process.once(sig, async () => {
+    await Promise.race([restoreAll(), new Promise((r) => setTimeout(r, 2000))]);
+    process.exit(0);
+  });
+}
+
 await ensureSession();
 await syncTargets();
 setInterval(() => syncTargets().catch(() => {}), 3000);
@@ -641,8 +710,8 @@ async function startRelay() {
       if (!isBinary) {
         let m;
         try { m = JSON.parse(String(data)); } catch { return; } // "pong"
-        if (m.sys === 'join') phone(m.id);
-        if (m.sys === 'leave') phones.get(m.id)?.drop();
+        if (m.sys === 'join') { console.log(`[relay] phone ${m.id} joined (${phones.size + 1} connected)`); phone(m.id); }
+        if (m.sys === 'leave') { phones.get(m.id)?.drop(); console.log(`[relay] phone ${m.id} left (${phones.size} connected)`); }
         return;
       }
       const n = data[0];

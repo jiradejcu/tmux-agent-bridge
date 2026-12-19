@@ -456,18 +456,206 @@
   };
 
   // ---------- session view ----------
-  const term = $('#term'), statusEl = $('#status'), targetSel = $('#target');
+  const term = $('#term'), statusEl = $('#status'), jumpBtn = $('#jump'), choicesEl = $('#choices');
   const canvas = $('#screen'), ctx = canvas.getContext('2d'), screenMsg = $('#screenMsg');
-  let font = store.get('font', 12);
-  const applyFont = () => document.documentElement.style.setProperty('--font', `${font}px`);
-  applyFont();
-  if (!store.get('wrap', true)) term.classList.remove('wrap');
   let browserOn = store.get('browserOn', false);
 
   function setStatus(s) {
     statusEl.className = `pill ${s}`;
     statusEl.textContent = STATUS_LABEL[s] || s;
   }
+
+  // ----- terminal rendering: tmux `capture-pane -e` (SGR colors) → HTML -----
+  const esc = (s) => s.replace(/[&<>]/g, (c) => (c === '&' ? '&amp;' : c === '<' ? '&lt;' : '&gt;'));
+  const CUBE = [0, 95, 135, 175, 215, 255];
+  function color256(n) {
+    if (n < 16) return `var(--c${n})`;
+    if (n < 232) { n -= 16; return `rgb(${CUBE[Math.floor(n / 36)]},${CUBE[Math.floor(n / 6) % 6]},${CUBE[n % 6]})`; }
+    const g = 8 + (n - 232) * 10;
+    return `rgb(${g},${g},${g})`;
+  }
+  function sgr(st, params) {
+    const p = params === '' ? [0] : params.split(/[;:]/).map((x) => (x === '' ? 0 : Number(x)));
+    for (let i = 0; i < p.length; i++) {
+      const c = p[i];
+      if (c === 0) Object.assign(st, { fg: null, bg: null, b: 0, d: 0, i: 0, u: 0, r: 0, s: 0 });
+      else if (c === 1) st.b = 1; else if (c === 2) st.d = 1; else if (c === 3) st.i = 1;
+      else if (c === 4) st.u = 1; else if (c === 7) st.r = 1; else if (c === 9) st.s = 1;
+      else if (c === 22) st.b = st.d = 0; else if (c === 23) st.i = 0; else if (c === 24) st.u = 0;
+      else if (c === 27) st.r = 0; else if (c === 29) st.s = 0;
+      else if (c >= 30 && c <= 37) st.fg = `var(--c${c - 30})`;
+      else if (c >= 90 && c <= 97) st.fg = `var(--c${c - 82})`;
+      else if (c >= 40 && c <= 47) st.bg = `var(--c${c - 40})`;
+      else if (c >= 100 && c <= 107) st.bg = `var(--c${c - 92})`;
+      else if (c === 39) st.fg = null; else if (c === 49) st.bg = null;
+      else if (c === 38 || c === 48) {
+        let v = null;
+        if (p[i + 1] === 5) { v = color256(p[i + 2] | 0); i += 2; }
+        else if (p[i + 1] === 2) {
+          // 38;2;r;g;b  or the colon form 38:2:<colorspace>:r:g:b
+          const rgb = params.includes(':') && p.length - i > 5 ? p.slice(i + 3, i + 6) : p.slice(i + 2, i + 5);
+          v = `rgb(${rgb.map((x) => x | 0).join(',')})`;
+          i += params.includes(':') && p.length - i > 5 ? 5 : 4;
+        }
+        if (c === 38) st.fg = v; else st.bg = v;
+      }
+    }
+  }
+  function styleOf(st) {
+    let fg = st.fg, bg = st.bg;
+    if (st.r) { fg = st.bg || 'var(--tbg)'; bg = st.fg || 'var(--tfg)'; }
+    let css = '';
+    if (fg) css += `color:${fg};`;
+    if (bg) css += `background:${bg};`;
+    if (st.b) css += 'font-weight:700;';
+    if (st.d) css += 'opacity:.6;';
+    if (st.i) css += 'font-style:italic;';
+    if (st.u || st.s) css += `text-decoration:${st.u ? 'underline' : ''} ${st.s ? 'line-through' : ''};`;
+    return css;
+  }
+  function ansiToHtml(text) {
+    const st = { fg: null, bg: null, b: 0, d: 0, i: 0, u: 0, r: 0, s: 0 };
+    let out = '';
+    const parts = text.split(/\x1b\[([0-9;:]*)m/);
+    for (let k = 0; k < parts.length; k++) {
+      if (k % 2) { sgr(st, parts[k]); continue; }
+      const s = parts[k].replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-9;:?]*[A-Za-z]|\x1b/g, '');
+      if (!s) continue;
+      const css = styleOf(st);
+      out += css ? `<span style="${css}">${esc(s)}</span>` : esc(s);
+    }
+    return out;
+  }
+  const stripAnsi = (s) => s.replace(/\x1b\[[0-9;:?]*[A-Za-z]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '');
+
+  // ----- width modes -----
+  //   phone: the tmux window is resized to this screen while you look at it (TUIs redraw to fit)
+  //   fit:   the window keeps its size; text shrinks until a whole line fits
+  //   pan:   the window keeps its size; no wrapping, scroll sideways
+  const FONTS = [8, 9, 10, 11, 12, 13, 14, 15, 16, 18, 20, 22];
+  let font = store.get('font', 13);
+  let mode = store.get('widthMode', 'phone');
+  let pane = { w: 0, h: 0 };
+  const measure = el('span', { className: 'measure', textContent: 'M'.repeat(100) });
+  term.after(measure);
+  function charSize(px) {
+    measure.style.fontSize = `${px}px`;
+    const r = measure.getBoundingClientRect();
+    return { w: r.width / 100, h: r.height };
+  }
+  const termBox = () => {
+    const cs = getComputedStyle(term);
+    return {
+      w: term.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight),
+      h: term.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom),
+    };
+  };
+  let fitTimer = null, lastFit = '';
+  const typing = () => document.activeElement === msg && !matchMedia('(pointer:fine)').matches;
+  function layout(force = false) {
+    let px = font;
+    if (mode === 'fit' && pane.w) {
+      const box = termBox();
+      px = Math.max(4, Math.min(font, (box.w / pane.w) / (charSize(10).w / 10)));
+    }
+    document.documentElement.style.setProperty('--font', `${px}px`);
+    term.dataset.mode = mode;
+    if (mode !== 'phone' || !view.conn || !view.target) return;
+    // phone width: ask the bridge to size the window to us (debounced; rows only
+    // while the keyboard is down, so opening it doesn't make the TUI redraw)
+    clearTimeout(fitTimer);
+    fitTimer = setTimeout(() => {
+      if (mode !== 'phone' || !view.conn || !view.target) return;
+      const box = termBox(), ch = charSize(font);
+      const cols = Math.floor(box.w / ch.w);
+      let rows = Math.floor(box.h / ch.h);
+      if (typing() && view.rows) rows = view.rows;
+      view.rows = rows;
+      const key = `${view.conn.m.id}|${view.target}|${cols}x${rows}`;
+      if (!force && key === lastFit && pane.w === cols) return;
+      lastFit = key;
+      view.conn.send({ type: 'resize', cols, rows }, true);
+    }, force ? 0 : 250);
+  }
+  function setMode(m) {
+    if (m === mode) return;
+    if (mode === 'phone' && view.conn && view.target) view.conn.send({ type: 'resize', cols: 0 }, true);
+    mode = m;
+    lastFit = '';
+    store.set('widthMode', m);
+    renderMenuState();
+    layout(true);
+  }
+  function setFont(px) {
+    font = Math.max(FONTS[0], Math.min(FONTS.at(-1), px));
+    store.set('font', font);
+    renderMenuState();
+    layout();
+  }
+  addEventListener('resize', () => layout());
+  new ResizeObserver(() => layout()).observe(term);
+
+  // ----- scrolling: stay at the bottom unless you scrolled up; then keep your place -----
+  // `pinned` = following the bottom. Kept from your own scrolling, not measured at render
+  // time: the quick-reply row or the keyboard appearing shrinks the view without you scrolling.
+  let pendingPane = null, unseen = false, pinned = true;
+  const fromBottom = () => term.scrollHeight - term.scrollTop - term.clientHeight;
+  const toBottom = () => { term.scrollTop = term.scrollHeight; };
+  function renderPane(m) {
+    const sel = getSelection();
+    // don't pull the text out from under a selection you're making
+    if (sel && !sel.isCollapsed && term.contains(sel.anchorNode)) { pendingPane = m; return; }
+    pendingPane = null;
+    const gap = fromBottom();
+    if (view.jumpToBottom) pinned = true;
+    term.innerHTML = m.ansi ? ansiToHtml(m.text) : esc(m.text);
+    // reading history: keep the same lines in view as new output arrives below
+    if (pinned) { toBottom(); unseen = false; }
+    else { term.scrollTop = term.scrollHeight - term.clientHeight - gap; unseen = true; }
+    view.jumpToBottom = false;
+    showJump();
+  }
+  function showJump() {
+    jumpBtn.hidden = pinned && !unseen;
+    jumpBtn.classList.toggle('new', unseen);
+  }
+  document.addEventListener('selectionchange', () => {
+    if (pendingPane && getSelection().isCollapsed) renderPane(pendingPane);
+  });
+  // only a scroll the user makes changes `pinned` (ours set the flag first)
+  let ownScroll = false;
+  term.addEventListener('scroll', () => {
+    if (ownScroll) { ownScroll = false; return; }
+    pinned = fromBottom() < 24;
+    if (pinned) unseen = false;
+    showJump();
+  }, { passive: true });
+  // the view got shorter/taller (keyboard, quick replies, rotation): stay at the bottom if we were
+  new ResizeObserver(() => { if (pinned) { ownScroll = true; toBottom(); } }).observe(term);
+  jumpBtn.onclick = () => { pinned = true; unseen = false; showJump(); toBottom(); };
+
+  // ----- pinch to zoom the text (snaps to sizes, like a terminal's font steps) -----
+  let pinch = null;
+  const dist = (t) => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+  term.addEventListener('touchstart', (e) => { if (e.touches.length === 2) pinch = { d: dist(e.touches), f: font }; }, { passive: true });
+  term.addEventListener('touchmove', (e) => {
+    if (!pinch || e.touches.length !== 2) return;
+    e.preventDefault();
+    const want = pinch.f * dist(e.touches) / pinch.d;
+    const snap = FONTS.reduce((a, b) => (Math.abs(b - want) < Math.abs(a - want) ? b : a));
+    if (snap !== font) { font = snap; if (mode === 'fit') setMode('pan'); document.documentElement.style.setProperty('--font', `${font}px`); }
+  }, { passive: false });
+  term.addEventListener('touchend', (e) => { if (pinch && e.touches.length < 2) { pinch = null; setFont(font); toast(`Text ${font}px`, 900); } });
+
+  // ----- quick replies for the prompt on screen -----
+  function renderChoices(list = []) {
+    choicesEl.replaceChildren(...list.map((c) => el('button', {
+      className: c.current ? 'current' : '',
+      onclick: () => { view.conn?.send({ type: 'key', keys: c.keys }); haptic(); },
+    }, c.keys.length === 1 && /^\d$/.test(c.keys[0]) ? el('b', { textContent: `${c.keys[0]} ` }) : null, c.label)));
+    choicesEl.hidden = !list.length;
+  }
+  const haptic = () => navigator.vibrate?.(8);
 
   const view = {
     conn: null,
@@ -476,23 +664,27 @@
       // (re)connected or newly opened: subscribe and maybe start the screencast
       if (this.target) this.conn.send({ type: 'subscribe', target: this.target });
       if (browserOn) this.conn.send({ type: 'browser', on: true });
+      lastFit = '';
       this.renderTargets();
+      layout(true);
     },
     renderTargets() {
       const c = this.conn;
+      const t = c.targets.find((x) => x.id === this.target);
+      $('#sName').textContent = t ? t.name : this.target || c.label;
       $('#sMachine').textContent = this.target ? `${c.label} · ${this.target}` : c.label;
-      targetSel.replaceChildren(...c.targets.map((t) =>
-        el('option', { value: t.id, textContent: `${t.status === 'waiting' ? '● ' : ''}${t.name}` })));
-      if (this.target) targetSel.value = this.target;
+      const others = [...conns.values()].flatMap((x) => x.targets.filter((y) => y.status === 'waiting' && !(x === c && y.id === this.target)));
+      $('#titleBtn').classList.toggle('alert', others.length > 0);
     },
     handle(m) {
       switch (m.type) {
         case 'pane': {
-          if (this.target !== m.target) { this.target = m.target; this.renderTargets(); }
-          const atBottom = term.scrollHeight - term.scrollTop - term.clientHeight < 40;
-          term.textContent = m.text;
-          if (atBottom || this.jumpToBottom) term.scrollTop = term.scrollHeight;
-          this.jumpToBottom = false;
+          if (this.target !== m.target) { this.target = m.target; this.renderTargets(); layout(true); }
+          const resized = m.w !== pane.w;
+          pane = { w: m.w || 0, h: m.h || 0 };
+          if (resized && mode === 'fit') layout();
+          renderChoices(m.choices);
+          renderPane(m);
           break;
         }
         case 'status': if (m.target === this.target) setStatus(m.status); break;
@@ -514,8 +706,8 @@
     },
     detach() {
       if (!this.conn) return;
-      this.conn.send({ type: 'unsubscribe' });
-      if (browserOn) this.conn.send({ type: 'browser', on: false });
+      this.conn.send({ type: 'unsubscribe' }, true);
+      if (browserOn) this.conn.send({ type: 'browser', on: false }, true);
       this.conn = null;
       this.target = null;
     },
@@ -527,7 +719,10 @@
     view.conn = conn;
     view.target = target;
     view.jumpToBottom = true;
+    pane = { w: 0, h: 0 };
+    lastFit = '';
     term.textContent = '';
+    renderChoices([]);
     setStatus(conn.targets.find((t) => t.id === target)?.status || (conn.state === 'online' ? 'unknown' : 'offline'));
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     screenMsg.hidden = false;
@@ -535,11 +730,13 @@
     $('#home').hidden = true;
     $('#session').hidden = false;
     if (push) history.pushState({ s: [conn.m.id, target] }, '');
+    else history.replaceState({ s: [conn.m.id, target] }, '');
     if (conn.state === 'online') {
       if (target) conn.send({ type: 'subscribe', target });
       if (switching && browserOn) conn.send({ type: 'browser', on: true });
     }
     view.renderTargets();
+    layout(true);
   }
   function showHome() {
     view.detach();
@@ -556,36 +753,155 @@
     else showHome();
   });
 
-  targetSel.onchange = () => {
-    view.target = targetSel.value;
-    view.jumpToBottom = true;
-    view.conn.send({ type: 'subscribe', target: targetSel.value });
-    history.replaceState({ s: [view.conn.m.id, view.target] }, '');
-  };
-
-  const msg = $('#msg');
-  const grow = () => { msg.style.height = 'auto'; msg.style.height = `${msg.scrollHeight}px`; };
-  msg.addEventListener('input', grow);
-  $('#chat').onsubmit = (e) => {
-    e.preventDefault();
-    if (!view.conn) return;
-    const text = msg.value;
-    if (!text.trim()) { view.conn.send({ type: 'key', key: 'Enter' }); return; }
-    if (view.conn.send({ type: 'send', text, enter: true })) {
-      msg.value = ''; grow();
-      term.scrollTop = term.scrollHeight;
+  // ----- switcher: every agent on every machine, needs-you first -----
+  const sheet = $('#switcher');
+  function openSwitcher() {
+    const list = $('#swList');
+    list.replaceChildren();
+    const groups = { waiting: [], working: [], other: [] };
+    for (const c of conns.values()) for (const t of c.targets) (groups[t.status] || groups.other).push([c, t]);
+    const names = { waiting: 'Needs you', working: 'Working', other: 'Idle' };
+    for (const g of ['waiting', 'working', 'other']) {
+      if (!groups[g].length) continue;
+      list.append(el('div', { className: 'section-title', textContent: names[g] }));
+      for (const [c, t] of groups[g]) {
+        const row = agentRow(c, t, conns.size > 1);
+        if (c === view.conn && t.id === view.target) row.classList.add('here');
+        row.onclick = () => { sheet.close(); if (!(c === view.conn && t.id === view.target)) openSession(c, t.id, false); };
+        list.append(row);
+      }
     }
-  };
+    if (view.conn) {
+      list.append(el('div', { className: 'row' },
+        el('button', { textContent: `＋ Window on ${view.conn.label}`, onclick: () => { sheet.close(); newWindow(view.conn, false); } }),
+        view.conn.agentCmd ? el('button', { textContent: '＋ Agent', onclick: () => { sheet.close(); newWindow(view.conn, true); } }) : null));
+    }
+    sheet.showModal();
+  }
+  $('#titleBtn').onclick = openSwitcher;
+  sheet.addEventListener('click', (e) => { if (e.target === sheet) sheet.close(); });
+
+  // ----- composer: chat (type, then Send) or live (every key goes straight to the pane) -----
+  const msg = $('#msg');
+  let live = false;
+  const SENTINEL = '​'; // live mode keeps one invisible char so Backspace still fires
+  const grow = () => { msg.style.height = 'auto'; msg.style.height = `${Math.min(msg.scrollHeight, innerHeight * 0.3)}px`; };
+  function setLive(on) {
+    live = on;
+    $('#liveBtn').setAttribute('aria-pressed', String(on));
+    $('#chat').classList.toggle('live', on);
+    msg.value = on ? SENTINEL : '';
+    msg.placeholder = on ? 'Live: keys go straight to the pane' : 'Message the agent…';
+    for (const a of ['autocorrect', 'autocapitalize', 'spellcheck']) msg.setAttribute(a, on ? 'off' : a === 'spellcheck' ? 'true' : 'on');
+    grow();
+    msg.focus();
+  }
+  $('#liveBtn').onclick = () => setLive(!live);
+
+  // Ctrl / Alt latches on the key row: the next key (typed or tapped) gets the modifier
+  const mods = { ctrl: false, alt: false };
+  function setMod(k, on) {
+    mods[k] = on;
+    document.querySelector(`[data-mod="${k}"]`).setAttribute('aria-pressed', String(on));
+  }
+  document.querySelectorAll('[data-mod]').forEach((b) => (b.onclick = () => setMod(b.dataset.mod, !mods[b.dataset.mod])));
+  const withMods = (key) => `${mods.ctrl ? 'C-' : ''}${mods.alt ? 'M-' : ''}${key}`;
+  function sendKey(key) {
+    if (!view.conn) return;
+    view.conn.send({ type: 'key', key: withMods(key) });
+    setMod('ctrl', false); setMod('alt', false);
+    haptic();
+  }
+  // a typed character while a latch is on → C-x / M-x
+  function modChar(ch) {
+    const k = ch.toLowerCase();
+    if (!/^[a-z0-9]$/.test(k)) { toast(`Ctrl/Alt works with letters and digits`); setMod('ctrl', false); setMod('alt', false); return; }
+    sendKey(k);
+  }
+
+  msg.addEventListener('input', (e) => {
+    if (!live) {
+      if ((mods.ctrl || mods.alt) && e.inputType === 'insertText' && e.data?.length === 1) {
+        msg.value = msg.value.slice(0, msg.selectionStart - 1) + msg.value.slice(msg.selectionStart);
+        modChar(e.data);
+      }
+      grow();
+      return;
+    }
+    if (e.isComposing) return; // IME: wait for compositionend
+    liveFlush();
+  });
+  msg.addEventListener('compositionend', () => live && liveFlush());
+  function liveFlush() {
+    const v = msg.value;
+    if (v === SENTINEL) return;
+    if (!v.startsWith(SENTINEL)) {
+      // the sentinel was deleted: that's a Backspace (anything typed over it follows)
+      view.conn?.send({ type: 'key', key: 'BSpace' });
+      if (v) view.conn?.send({ type: 'send', text: v.replace(/\n/g, ''), enter: v.endsWith('\n') });
+    } else {
+      const text = v.slice(SENTINEL.length);
+      const segs = text.split('\n');
+      segs.forEach((s, i) => {
+        if (s) {
+          if ((mods.ctrl || mods.alt) && s.length === 1) modChar(s);
+          else view.conn?.send({ type: 'send', text: s, enter: false });
+        }
+        if (i < segs.length - 1) view.conn?.send({ type: 'key', key: 'Enter' });
+      });
+    }
+    msg.value = SENTINEL;
+  }
+  const HW_KEYS = { ArrowUp: 'Up', ArrowDown: 'Down', ArrowLeft: 'Left', ArrowRight: 'Right', Escape: 'Escape', Tab: 'Tab', PageUp: 'PageUp', PageDown: 'PageDown', Home: 'Home', End: 'End' };
   msg.addEventListener('keydown', (e) => {
+    if (live) {
+      let k = HW_KEYS[e.key];
+      if (e.key === 'Tab' && e.shiftKey) k = 'BTab';
+      if (e.ctrlKey && /^[a-z]$/i.test(e.key)) k = `C-${e.key.toLowerCase()}`;
+      if (e.key === 'Backspace' && msg.value === SENTINEL) k = 'BSpace';
+      if (e.key === 'Enter' && !e.isComposing) k = 'Enter';
+      if (k) { e.preventDefault(); view.conn?.send({ type: 'key', key: k }); }
+      return;
+    }
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && matchMedia('(pointer:fine)').matches) {
       e.preventDefault();
       $('#chat').requestSubmit();
     }
   });
-  document.querySelectorAll('[data-k]').forEach((b) => (b.onclick = () => view.conn?.send({ type: 'key', key: b.dataset.k })));
+  $('#chat').onsubmit = (e) => {
+    e.preventDefault();
+    if (!view.conn) return;
+    if (live) { view.conn.send({ type: 'key', key: 'Enter' }); return; }
+    const text = msg.value;
+    if (!text.trim()) { view.conn.send({ type: 'key', key: 'Enter' }); return; }
+    if (view.conn.send({ type: 'send', text, enter: true })) {
+      msg.value = ''; grow();
+      view.jumpToBottom = true;
+      term.scrollTop = term.scrollHeight;
+    }
+  };
+  // keep the keyboard up when tapping keys (buttons would steal focus otherwise)
+  document.querySelectorAll('.keys button, #choices').forEach((b) => b.addEventListener('mousedown', (e) => e.preventDefault()));
+  document.querySelectorAll('[data-k]').forEach((b) => (b.onclick = () => sendKey(b.dataset.k)));
 
+  // ----- session menu -----
+  function renderMenuState() {
+    document.querySelectorAll('[data-mode]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.mode === mode)));
+    document.querySelectorAll('[data-theme]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.theme === theme)));
+    $('#fontSize').textContent = `${font}px`;
+  }
   $('#sessMenu').onclick = (e) => {
-    const act = e.target.dataset.act;
+    const b = e.target.closest('button');
+    if (!b) return;
+    if (b.dataset.mode) { e.stopPropagation(); setMode(b.dataset.mode); return; }
+    if (b.dataset.theme) { e.stopPropagation(); setTheme(b.dataset.theme); return; }
+    const act = b.dataset.act;
+    if (act === 'font+' || act === 'font-') {
+      e.stopPropagation();
+      const i = FONTS.indexOf(font) < 0 ? FONTS.findIndex((f) => f > font) : FONTS.indexOf(font);
+      setFont(FONTS[Math.max(0, Math.min(FONTS.length - 1, i + (act === 'font+' ? 1 : -1)))]);
+      return;
+    }
     const c = view.conn;
     if (!c) return;
     if (act === 'newwindow') newWindow(c, false);
@@ -597,10 +913,35 @@
       c.send({ type: 'killwindow', target: view.target });
       history.state?.s ? history.back() : showHome();
     }
-    if (act === 'wrap') store.set('wrap', term.classList.toggle('wrap'));
-    if (act === 'font+') { font = Math.min(20, font + 1); store.set('font', font); applyFont(); }
-    if (act === 'font-') { font = Math.max(8, font - 1); store.set('font', font); applyFont(); }
   };
+
+  // ----- theme: system / dark / light (the terminal itself stays dark: agents color for a dark screen) -----
+  let theme = store.get('theme', 'system');
+  function setTheme(t) {
+    theme = t;
+    store.set('theme', t);
+    if (t === 'system') delete document.documentElement.dataset.theme;
+    else document.documentElement.dataset.theme = t;
+    const light = t === 'light' || (t === 'system' && matchMedia('(prefers-color-scheme: light)').matches);
+    document.querySelector('meta[name="theme-color"]').content = light ? '#f6f7f9' : '#0f1115';
+    renderMenuState();
+  }
+  setTheme(theme);
+  matchMedia('(prefers-color-scheme: light)').addEventListener('change', () => setTheme(theme));
+
+  // ----- keep the layout above the on-screen keyboard (iOS doesn't resize the page for it) -----
+  if (window.visualViewport) {
+    const vv = window.visualViewport;
+    const fitVV = () => {
+      document.documentElement.style.setProperty('--vvh', `${vv.height}px`);
+      document.documentElement.style.setProperty('--vvt', `${vv.offsetTop}px`);
+      if (pinned) toBottom();
+    };
+    vv.addEventListener('resize', fitVV);
+    vv.addEventListener('scroll', fitVV);
+    fitVV();
+  }
+  layout();
 
   // ---------- browser pane ----------
   const bSection = $('#browser'), bToggle = $('#toggleBrowser');

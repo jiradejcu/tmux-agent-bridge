@@ -83,10 +83,26 @@ The machine list and secrets live in the app's local storage on your phone.
 - **Home**: all machines and windows, sorted needs-you → working → idle, with each window's last line.
   ＋ on a machine opens a new tmux window there (optionally starting `AGENT_CMD`); ✎ edits/removes it; ↻ reconnects.
   A machine shows **machine offline** when the relay is reachable but that machine's bridge isn't connected.
+- **Terminal**: the pane with its colors. It follows new output; scroll up and it keeps your place
+  (↓ jumps back, blue when there's new output). Long-press to select and copy; the view holds still while you select.
+  Pinch to change the text size.
+- **Width** (⋯ menu):
+  - **Phone** (default): while you look at a window, the bridge resizes that tmux window to your screen
+    (`tmux resize-window`), so Claude Code, Codex & co. redraw for ~45 columns instead of being wrapped.
+    It gets its own size back a few seconds after you leave it (or when the bridge stops). A laptop attached
+    to the same window sees it shrink meanwhile.
+  - **Fit**: the window keeps its size; the text shrinks until a whole line fits.
+  - **Pan**: the window keeps its size; no wrapping, scroll sideways.
+- **Quick replies**: when the agent asks, its options appear as buttons above the keys ("1 Yes", "2 No",
+  "Yes, I trust this folder", y/n). Numbered menus get the digit; arrow menus get ↓…⏎.
+- **Key row**: Esc, Tab, ⇧Tab, **Ctrl** and **Alt** latches (tap, then a key or a letter: Ctrl + u = `C-u`),
+  arrows, ⏎, ^C, PgUp/PgDn, Home/End, ^D.
 - **Message box** sends text to the pane and presses Enter (a short gap first, so TUIs don't treat Enter as part of a paste).
   Empty message + Send = just Enter.
-- **Key row**: ⏎, Esc, y, n, 1–3 (menu choices), arrows, Tab, Shift-Tab, ^C, ^D.
-- **Header**: window picker for that machine; ‹ back to all agents; ⋯ for new/close window, wrap, text size.
+  **Live** switches it to a raw keyboard: every key goes straight to the pane (typing, Backspace, Enter, arrows) —
+  for shells, editors, `less`, or editing the agent's input in place.
+- **Header**: tap the window name for every agent on every machine (needs you / working / idle); ‹ back;
+  ⋯ for width, text size, theme (Auto/Dark/Light; the terminal itself stays dark), new/close window.
 - **Browser**: toggle at the top. ⤢ full screen. The typing box sends text to the focused field.
   The screencast pauses while the app is in the background.
 

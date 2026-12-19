@@ -204,13 +204,24 @@ t('PWA at phone size: pair link → Needs you inbox → answer with a key button
     assert.match(await page.$eval('#homeList .agent', (e) => e.textContent), /Do you want to proceed\?/);
     await page.tap('#homeList .agent');
     await page.waitForFunction(() => document.querySelector('#term')?.textContent.includes('Do you want to proceed?'), { timeout: 10000 });
-    await page.tap('[data-k="n"]');
+    // "phone" width (the default): the window is resized to the phone's columns while viewed
+    const width = () => Number(tmux(sockA, 'display-message', '-p', '-t', 'agent:0', '#{window_width}').trim());
+    await until(async () => width() < 60, 10000, 'window fitted to the phone');
+    // the question shows quick-reply buttons; "No" sends n, then ⏎ for `read`
+    await page.waitForFunction(() => [...document.querySelectorAll('#choices button')].some((b) => b.textContent === 'No'), { timeout: 10000 });
+    await page.evaluate(() => [...document.querySelectorAll('#choices button')].find((b) => b.textContent === 'No').click());
     await page.tap('[data-k="Enter"]');
     await page.waitForFunction(() => document.querySelector('#term')?.textContent.includes('answer=n'), { timeout: 10000 });
+    // colors come through as styled spans
+    typeLine(sockA, `printf '\\033[31mred-text\\033[0m\\n'`);
+    await page.waitForFunction(() => [...document.querySelectorAll('#term span')].some((s) => s.textContent === 'red-text' && s.style.color === 'var(--c1)'), { timeout: 10000 });
     // the chat box sends text + Enter
     await page.type('#msg', 'echo typed-$((2+3))');
     await page.tap('#sendBtn');
     await page.waitForFunction(() => document.querySelector('#term')?.textContent.includes('typed-5'), { timeout: 10000 });
+    // leaving gives the window its size back
+    await page.tap('#backBtn');
+    await until(async () => width() >= 100, 10000, 'window size restored');
   } finally {
     await browser.close();
   }

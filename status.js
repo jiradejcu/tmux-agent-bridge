@@ -92,3 +92,55 @@ export function summary(text, status) {
 }
 
 const clip = (s) => (s.length > 160 ? `${s.slice(0, 159)}…` : s);
+
+// Answers the phone can offer as buttons for the prompt at the bottom of the pane.
+// Each is { label, keys: [tmux keys to press], current }. [] when nothing is asking.
+//   numbered menu  "❯ 1. Yes" / "2. No"          → press the digit
+//   cursor menu    "❯ No, exit" / "Yes, I trust"  → arrows to it, then Enter
+//   y/n question   "Proceed? (y/n)"              → y / n
+const MENU_ITEM = /^\s*([❯›>▶])?\s*(\d)\.\s+(.+?)\s*$/;
+const CURSOR_ITEM = /^(\s*)([❯›>▶])\s+(\S.*?)\s*$/;
+const YES_NO = /\(y\/n\)|\[y\/N\]|\[Y\/n\]|\(Y\)es\/\(N\)o/i;
+const short = (s) => { s = s.replace(/\s{2,}.*$/, ''); return s.length > 48 ? `${s.slice(0, 47)}…` : s; };
+export function choices(text) {
+  const lines = nonBlank(text);
+  const tail = lines.slice(-8).join('\n');
+  if (YES_NO.test(tail) && !STRONG_PROMPT.test(tail)) {
+    return [{ label: 'Yes', keys: ['y'] }, { label: 'No', keys: ['n'] }];
+  }
+  if (!STRONG_PROMPT.test(lines.slice(-3).join('\n'))) return [];
+  // the menu is the one nearest the bottom: an older, answered menu can still be on screen
+  const raw = text.split('\n').map((l) => l.replace(/\s+$/, ''));
+  while (raw.length && !raw.at(-1)) raw.pop();
+  const cur = raw.findLastIndex((l) => CURSOR_ITEM.test(l));
+  const one = raw.findLastIndex((l) => MENU_ITEM.exec(l)?.[2] === '1');
+  if (cur < 0 || cur < raw.length - 30) return [];
+  if (one >= 0 && one <= cur && MENU_ITEM.test(raw[cur])) {
+    // numbered: "❯ 1. Yes" / "2. No" (descriptions may sit under each option)
+    const out = [];
+    for (let i = one, want = 1; i < raw.length; i++) {
+      const m = MENU_ITEM.exec(raw[i]);
+      if (!m || Number(m[2]) !== want) continue;
+      out.push({ label: short(m[3]), keys: [m[2]], current: !!m[1] });
+      want++;
+    }
+    return out;
+  }
+  // cursor menu: the "❯" line and its neighbours at the same indent, no blank line between
+  const col = CURSOR_ITEM.exec(raw[cur])[1].length;
+  const item = (l) => l && l.length > col + 2 && /^\s*$/.test(l.slice(0, col + 2)) && l[col + 2] !== ' ';
+  let a = cur, b = cur;
+  while (a > 0 && item(raw[a - 1])) a--;
+  while (b < raw.length - 1 && item(raw[b + 1])) b++;
+  if (a === b) return [];
+  const out = [];
+  for (let i = a; i <= b; i++) {
+    const d = i - cur;
+    const label = i === cur ? CURSOR_ITEM.exec(raw[i])[3] : raw[i].trim();
+    out.push({ label: short(label), keys: [...Array(Math.abs(d)).fill(d < 0 ? 'Up' : 'Down'), 'Enter'], current: i === cur });
+  }
+  return out;
+}
+
+// tmux `capture-pane -e` output without its escape sequences (SGR colors, OSC 8 links)
+export const stripAnsi = (s) => s.replace(/\x1b\[[0-9;:?]*[A-Za-z]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '');
