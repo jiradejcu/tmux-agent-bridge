@@ -96,8 +96,8 @@ The machine list and secrets live in the app's local storage on your phone.
   - **Pan**: the window keeps its size; no wrapping, scroll sideways.
 - **Quick replies**: when the agent asks, its options appear as buttons above the keys ("1 Yes", "2 No",
   "Yes, I trust this folder", y/n). Numbered menus get the digit; arrow menus get ↓…⏎.
-- **Key row**: Esc, Tab, ⇧Tab, **Ctrl** and **Alt** latches (tap, then a key or a letter: Ctrl + u = `C-u`),
-  arrows, ⏎, ^C, PgUp/PgDn, Home/End, ^D.
+- **Key row**: Esc, Tab, **Ctrl** latch (tap, then a key or a letter: Ctrl + u = `C-u`),
+  arrows, ⏎, ^C, PgUp/PgDn, Home/End, ^D, and an **Alt** latch at the end.
 - **Message box** sends text to the pane and presses Enter (a short gap first, so TUIs don't treat Enter as part of a paste).
   Empty message + Send = just Enter.
   **Live** switches it to a raw keyboard: every key goes straight to the pane (typing, Backspace, Enter, arrows) —

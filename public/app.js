@@ -468,6 +468,57 @@
 
   // ----- terminal rendering: tmux `capture-pane -e` (SGR colors) → HTML -----
   const esc = (s) => s.replace(/[&<>]/g, (c) => (c === '&' ? '&amp;' : c === '<' ? '&lt;' : '&gt;'));
+  // Symbols (box drawing ─│╭, ●, ⎿, ✻, arrows…) are often missing from the phone's
+  // monospace font (Android) and come from a wider fallback font, so box lines spill
+  // past the screen and wrap. Pin each one to its terminal cell: 1ch, or 2ch if wide.
+  const WIDE = /^(?:\p{Emoji_Presentation}|[\u1100-\u115F\u2E80-\uA4CF\uAC00-\uD7A3\uF900-\uFAFF\uFE30-\uFE4F\uFF00-\uFF60\uFFE0-\uFFE6\u{20000}-\u{3FFFD}])/u;
+  // one symbol plus what joins onto it (emoji presentation/skin tone/ZWJ sequences: 👍🏽 ⚠️ 👩‍💻)
+  const SYM = /[\u2000-\u200A\u2010-\u2027\u2030-\u205E\u2070-\u20CF\u2100-\uFDFF\uFE10-\uFE1F\uFE30-\uFEFE\uFF00-\uFFFD\u{10000}-\u{10FFFF}](?:[\uFE0E\uFE0F\u20E3]|[\u{1F3FB}-\u{1F3FF}]|\u200D[\u2000-\uFFFF\u{10000}-\u{10FFFF}]\uFE0F?)*/gu;
+  const TEXTSYM = /^(?!\p{Emoji_Presentation})\p{Emoji}$/u;
+  // A symbol the font draws at exactly its cell width is left as plain text (iPhone,
+  // desktop: nothing to do). Otherwise it gets its own element pinned to its cells; a run
+  // of box drawing is one element, scaled as a whole to exactly n cells.
+  const CELLS = new RegExp(`[\\u2500-\\u259F]+|${SYM.source}`, 'gu');
+  const cells = (s) => s.replace(CELLS, (c) => {
+    if (c[0] >= '\u2500' && c[0] <= '\u259F') {
+      if (fits(c, 1)) return c;
+      let w = 0;
+      for (const ch of c) w += glyph(ch);
+      const sx = cellW && w ? Math.max(0.3, Math.min(3, (c.length * cellW) / w)).toFixed(3) : 1;
+      return `<i class="b" style="width:${c.length}ch;--bx:${sx}">${c}</i>`;
+    }
+    const n = WIDE.test(c) ? 2 : 1;
+    // text-style symbols (⏺ ☑ ⚠ ↔) stay text, as in a terminal, not colour emoji
+    if (n === 1 && c.length <= 2 && TEXTSYM.test(c)) c += '\uFE0E';
+    if (fits(c, n)) return c;
+    const r = cellW && glyph(c) ? (n * cellW) / glyph(c) : 1;
+    // drawn wider than its cell(s) (● from a fallback font): shrink it so it doesn't cover the next letter
+    const st = r < 0.95 ? ` style="transform:scale(${Math.max(0.4, r).toFixed(2)})"` : '';
+    return `<i class="${n === 2 ? 'g2' : 'g'}"${st}>${c}</i>`;
+  });
+  // rendered glyph widths, measured once per symbol and font size
+  let cellW = 0;
+  const glyphW = new Map();
+  function glyph(c) {
+    let w = glyphW.get(c);
+    if (w === undefined) {
+      measure.textContent = c.repeat(10);
+      w = measure.getBoundingClientRect().width / 10;
+      measure.textContent = 'M'.repeat(100);
+      glyphW.set(c, w);
+    }
+    return w;
+  }
+  // every distinct character of c is drawn n cells wide (to within half a percent)
+  function fits(c, n) {
+    if (!cellW) return false;
+    if (c.length > 1 && c[0] >= '\u2500' && c[0] <= '\u259F') {
+      for (const ch of new Set(c)) if (!fits(ch, n)) return false;
+      return true;
+    }
+    return Math.abs(glyph(c) - n * cellW) < n * cellW * 0.005;
+  }
+
   const CUBE = [0, 95, 135, 175, 215, 255];
   function color256(n) {
     if (n < 16) return `var(--c${n})`;
@@ -523,7 +574,7 @@
       const s = parts[k].replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-9;:?]*[A-Za-z]|\x1b/g, '');
       if (!s) continue;
       const css = styleOf(st);
-      out += css ? `<span style="${css}">${esc(s)}</span>` : esc(s);
+      out += css ? `<span style="${css}">${cells(esc(s))}</span>` : cells(esc(s));
     }
     return out;
   }
@@ -541,6 +592,7 @@
   term.after(measure);
   function charSize(px) {
     measure.style.fontSize = `${px}px`;
+    measure.style.fontFamily = getComputedStyle(term).fontFamily;
     const r = measure.getBoundingClientRect();
     return { w: r.width / 100, h: r.height };
   }
@@ -557,9 +609,11 @@
     let px = font;
     if (mode === 'fit' && pane.w) {
       const box = termBox();
-      px = Math.max(4, Math.min(font, (box.w / pane.w) / (charSize(10).w / 10)));
+      px = Math.max(2, Math.min(font, (box.w / pane.w) / (charSize(10).w / 10)));
     }
     document.documentElement.style.setProperty('--font', `${px}px`);
+    const cell = charSize(px).w;
+    if (cell !== cellW) { cellW = cell; glyphW.clear(); }
     term.dataset.mode = mode;
     if (mode !== 'phone' || !view.conn || !view.target) return;
     // phone width: ask the bridge to size the window to us (debounced; rows only
@@ -627,7 +681,7 @@
     pendingPane = null;
     const gap = fromBottom();
     if (view.jumpToBottom) pinned = true;
-    let html = m.ansi ? ansiToHtml(m.text) : esc(m.text);
+    let html = m.ansi ? ansiToHtml(m.text) : cells(esc(m.text));
     // mark the cursor's line (the screen is the last m.h lines)
     if (m.h && m.cy != null) {
       const lines = m.text.split('\n').length;
