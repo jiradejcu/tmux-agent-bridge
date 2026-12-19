@@ -1,6 +1,6 @@
 // Minimal service worker: makes the app installable, keeps the shell available
 // when a machine is briefly unreachable, and opens the right agent from a notification.
-const CACHE = 'agents-v6';
+const CACHE = 'agents-v7';
 const SHELL = ['./', 'index.html', 'app.js', 'e2e.js', 'style.css', 'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png'];
 
 self.addEventListener('install', (e) => {
