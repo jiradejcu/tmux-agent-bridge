@@ -68,3 +68,16 @@ test('a blinking tool bullet is not activity', () => {
   assert.notEqual(on, off);
   assert.equal(activity(on), activity(off));
 });
+
+test("Claude's own notices (auto-update failed) are not the window's latest line", () => {
+  const screen = [
+    '● Fixed the login redirect and added a test.',
+    '',
+    '✗ Auto-update failed · Try claude doctor or npm i -g @anthropic-ai/claude-code',
+    '────────────────────────────────────────',
+    '❯ ',
+    '────────────────────────────────────────',
+    '  ? for shortcuts                 ✗ Auto-update failed · Try claude doctor',
+  ].join('\n');
+  assert.equal(summary(screen, 'idle'), '● Fixed the login redirect and added a test.');
+});

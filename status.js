@@ -18,7 +18,7 @@ export const DEFAULT_SHELL = String.raw`[$#%]\s*$`;
 
 // lines that are TUI furniture, never worth showing as "what's going on"
 const RULE = /^[\s─━╌═▔▁│┃╭╮╰╯┌┐└┘]*$|^\s*[─━╌═▔▁]{8,}/; // incl. rules with a label at the end
-const FOOTER = /\? for shortcuts|mode on\b|esc to interrupt|← for agents|\/effort\b|shift\+tab to cycle|ctrl\+x r to report|^\s*(Tip:|⎿\s*Tip:)|\/clear to start fresh|Update installed|[Rr]estart to (update|apply)|uncached/;
+const FOOTER = /\? for shortcuts|mode on\b|esc to interrupt|← for agents|\/effort\b|shift\+tab to cycle|ctrl\+x r to report|^\s*(Tip:|⎿\s*Tip:)|\/clear to start fresh|Update installed|[Rr]estart to (update|apply)|uncached|[Aa]uto-?update failed|claude doctor|npm i(nstall)? -g/;
 const TIMING = /^[✻✶✳✢·*]\s.*\b(for \d+[ms]|done \d)|^\s*Worked for \d/; // "✻ Cooked for 4s · done 7:39 PM", "Worked for 5s • 7:46 PM"
 const INPUT = /^\s*[❯›>](?!\s*\d+\.)/; // the agent's input line, not a numbered menu choice
 const OPTION = /^\s*[❯›>▶]?\s*1\.\s/;
