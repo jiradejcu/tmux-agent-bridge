@@ -21,13 +21,13 @@
 #   ./install.sh --update
 set -euo pipefail
 
-UPDATE=0 RELAY="" RELAY_KEY_ARG="" AGENT_CMD="claude" AGENT_DIR="$HOME" HEADFUL=0 NO_CHROME=0 PORT=3000 NTFY="" TS_SERVE=0
+UPDATE=0 AGENT_SET=0 RELAY="" RELAY_KEY_ARG="" AGENT_CMD="claude" AGENT_DIR="$HOME" HEADFUL=0 NO_CHROME=0 PORT=3000 NTFY="" TS_SERVE=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --relay) RELAY="${2%/}"; shift 2 ;;
     --relay-key) RELAY_KEY_ARG="$2"; shift 2 ;;
-    --agent-cmd) AGENT_CMD="$2"; shift 2 ;;
-    --no-agent) AGENT_CMD=""; shift ;;
+    --agent-cmd) AGENT_CMD="$2"; AGENT_SET=1; shift 2 ;;
+    --no-agent) AGENT_CMD=""; AGENT_SET=1; shift ;;
     --agent-dir) AGENT_DIR="$2"; shift 2 ;;
     --headful) HEADFUL=1; shift ;;
     --no-chrome) NO_CHROME=1; shift ;;
@@ -46,6 +46,16 @@ CONF="$CONF_DIR/env"
 UNIT_DIR="$HOME/.config/systemd/user"
 say() { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
 SUDO=""; [ "$(id -u)" -ne 0 ] && SUDO="sudo"
+setvar() { # setvar NAME VALUE: replace or append in $CONF
+  if grep -q "^$1=" "$CONF"; then sed -i "s|^$1=.*|$1=$2|" "$CONF"; else echo "$1=$2" >> "$CONF"; fi
+}
+# --agent-cmd / --no-agent given again on an installed machine: change the kept config too
+set_agent_cmd() {
+  if [ "$AGENT_SET" = 1 ] && [ -f "$CONF" ]; then
+    say "Setting AGENT_CMD=${AGENT_CMD:-<none>} in $CONF"
+    setvar AGENT_CMD "$AGENT_CMD"
+  fi
+}
 
 if [ "$UPDATE" = 1 ]; then
   cd "$APP_DIR"
@@ -56,6 +66,7 @@ if [ "$UPDATE" = 1 ]; then
   say "Installing npm dependencies"
   if [ -f package-lock.json ]; then npm ci --omit=dev --silent; else npm install --omit=dev --silent; fi
   chmod +x bin/*.sh
+  set_agent_cmd
   say "Restarting the bridge"
   systemctl --user restart tab-bridge.service
   sleep 2
@@ -131,12 +142,10 @@ EOF
   chmod 600 "$CONF"
 else
   say "Keeping existing $CONF"
+  set_agent_cmd
 fi
 # relay settings can be added to an existing config later
 if [ -n "$RELAY" ]; then
-  setvar() { # setvar NAME VALUE: replace or append in $CONF
-    if grep -q "^$1=" "$CONF"; then sed -i "s|^$1=.*|$1=$2|" "$CONF"; else echo "$1=$2" >> "$CONF"; fi
-  }
   setvar RELAY_URL "$RELAY"
   [ -n "$RELAY_KEY_ARG" ] && setvar RELAY_KEY "$RELAY_KEY_ARG"
   if ! grep -q '^PAIR_SECRET=.' "$CONF"; then
