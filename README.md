@@ -51,7 +51,7 @@ Debian/Ubuntu with systemd:
 ```bash
 git clone https://github.com/jiradejcu/tmux-agent-bridge ~/tmux-agent-bridge
 cd ~/tmux-agent-bridge
-./install.sh --relay https://agents-relay.<you>.workers.dev --relay-key <RELAY_KEY> --agent-cmd "claude"
+./install.sh --relay https://agents-relay.<you>.workers.dev --relay-key <RELAY_KEY>
 ```
 
 It installs what's missing (tmux, Node 22, Chrome), creates a random **pairing secret** in
@@ -68,6 +68,7 @@ https://agents-relay.<you>.workers.dev/#pair=<secret>&k=<relay key>
 | `tab-chrome` | Chrome with DevTools on `127.0.0.1:9222` (headless unless `--headful`) |
 | `tab-bridge` | the bridge: connects out to the relay (and serves a local UI on `127.0.0.1:3000`) |
 
+The agent defaults to `claude` (Claude Code, installed and logged in separately); `--agent-cmd "codex"` for another, `--no-agent` for a plain shell.
 Other options: `--agent-dir`, `--headful` (desktop with a visible Chrome), `--no-chrome`, `--ntfy https://ntfy.sh/<topic>`.
 
 ### 3. Pair your phone
@@ -154,7 +155,7 @@ is reachable from the paired phone.
 | `TOKEN` | random | for the local/direct UI (`?token=`) |
 | `HOST` / `PORT` | `127.0.0.1` / `3000` | local UI |
 | `TMUX_SESSION` | `agent` | session created on start; new windows go here |
-| `AGENT_CMD`, `AGENT_DIR` | – / `$HOME` | started in new sessions/windows |
+| `AGENT_CMD`, `AGENT_DIR` | `claude` (via install.sh) / `$HOME` | started in new sessions/windows |
 | `CHROME_URL` | `http://127.0.0.1:9222` | |
 | `CHROME_HEADLESS` | `auto` | `auto` = headless when there's no display |
 | `CHROME_WINDOW_SIZE` | `1280,900` | try `412,900` for a phone-shaped page |

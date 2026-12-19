@@ -7,7 +7,8 @@
 # Options:
 #   --relay URL            connect out to your Cloudflare relay (no Tailscale), e.g. https://agents-relay.you.workers.dev
 #   --relay-key KEY        the relay's RELAY_KEY, if you set one
-#   --agent-cmd "claude"   command to start in the tmux session (default: none, just a shell)
+#   --agent-cmd CMD        command to start in the tmux session and in new windows (default: claude)
+#   --no-agent             start just a shell, no agent
 #   --agent-dir DIR        working dir for the agent (default: $HOME)
 #   --headful              run Chrome with a visible window (desktop machines)
 #   --no-chrome            skip Chrome entirely (chat/tmux only)
@@ -16,19 +17,20 @@
 #   --tailscale-serve      (instead of --relay) expose the bridge on your tailnet with `tailscale serve`
 set -euo pipefail
 
-RELAY="" RELAY_KEY_ARG="" AGENT_CMD="" AGENT_DIR="$HOME" HEADFUL=0 NO_CHROME=0 PORT=3000 NTFY="" TS_SERVE=0
+RELAY="" RELAY_KEY_ARG="" AGENT_CMD="claude" AGENT_DIR="$HOME" HEADFUL=0 NO_CHROME=0 PORT=3000 NTFY="" TS_SERVE=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --relay) RELAY="${2%/}"; shift 2 ;;
     --relay-key) RELAY_KEY_ARG="$2"; shift 2 ;;
     --agent-cmd) AGENT_CMD="$2"; shift 2 ;;
+    --no-agent) AGENT_CMD=""; shift ;;
     --agent-dir) AGENT_DIR="$2"; shift 2 ;;
     --headful) HEADFUL=1; shift ;;
     --no-chrome) NO_CHROME=1; shift ;;
     --port) PORT="$2"; shift 2 ;;
     --ntfy) NTFY="$2"; shift 2 ;;
     --tailscale-serve) TS_SERVE=1; shift ;;
-    -h|--help) sed -n '2,19p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,/^set -euo/{/^#/p}' "$0"; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 1 ;;
   esac
 done
@@ -70,6 +72,10 @@ if [ "$NO_CHROME" = 0 ] && [ -z "$(find_chrome)" ]; then
     say "Installing Chromium"
     $SUDO apt-get install -y -qq chromium || $SUDO apt-get install -y -qq chromium-browser
   fi
+fi
+
+if [ -n "$AGENT_CMD" ] && ! bash -lc "command -v ${AGENT_CMD%% *}" >/dev/null 2>&1; then
+  say "Note: '${AGENT_CMD%% *}' isn't installed for $USER yet; the tmux session will start it once it is (or use --agent-cmd / --no-agent)"
 fi
 
 # ---- app deps ----
