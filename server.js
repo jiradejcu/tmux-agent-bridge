@@ -89,17 +89,17 @@ async function listTargets() {
 const validTarget = (t) => typeof t === 'string' && /^[\w.\-]+:\d+$/.test(t);
 
 // The pane with its colors (-e: SGR escapes), plus its size and cursor, in one tmux call.
-const INFO = '\x01#{pane_width} #{pane_height} #{cursor_x} #{cursor_y} #{window_width} #{window_height}';
+const INFO = '\x01#{pane_width} #{pane_height} #{cursor_x} #{cursor_y} #{window_width} #{window_height} #{alternate_on} #{mouse_any_flag} #{mouse_sgr_flag}';
 async function capture(target) {
   const { stdout } = await tmux(
     'capture-pane', '-p', '-e', '-J', '-t', target, '-S', `-${cfg.historyLines}`, ';',
     'display-message', '-p', '-t', target, INFO
   );
   const cut = stdout.lastIndexOf('\x01');
-  const [w, h, cx, cy, ww, wh] = stdout.slice(cut + 1).trim().split(' ').map(Number);
+  const [w, h, cx, cy, ww, wh, alt, mouse, sgr] = stdout.slice(cut + 1).trim().split(' ').map(Number);
   // trailing blank lines (and the color resets tmux puts on them) aren't content
   const ansi = stdout.slice(0, cut).replace(/(?:\s|\x1b\[[0-9;:]*m)+$/, '');
-  return { ansi, text: stripAnsi(ansi), w, h, cx, cy, ww, wh };
+  return { ansi, text: stripAnsi(ansi), w, h, cx, cy, ww, wh, alt: !!alt, mouse: !!mouse, sgr: !!sgr };
 }
 
 async function sendText(target, text, enter = true) {
@@ -114,6 +114,19 @@ async function sendText(target, text, enter = true) {
 async function sendKey(target, key) {
   if (typeof key !== 'string' || !KEY_RE.test(key)) throw new Error(`key not allowed: ${key}`);
   await tmux('send-keys', '-t', target, key);
+}
+
+// Full-screen TUIs (Claude Code, Codex, vim, less with mouse) keep their history to
+// themselves: tmux only has the visible screen, so the phone can't scroll it. A swipe
+// becomes mouse-wheel ticks sent to the app, as a terminal would for a trackpad.
+async function sendWheel(target, cap, up, n, x, y) {
+  if (!cap?.mouse) throw new Error('this pane does not take mouse input');
+  n = Math.max(1, Math.min(30, Math.round(n) || 1));
+  x = Math.max(1, Math.min(cap.w || 80, Math.round(x) || 1));
+  y = Math.max(1, Math.min(cap.h || 24, Math.round(y) || 1));
+  const b = up ? 64 : 65;
+  const one = cap.sgr ? `\x1b[<${b};${x};${y}M` : `\x1b[M${String.fromCharCode(32 + b, 32 + x, 32 + y)}`;
+  await tmux('send-keys', '-t', target, '-l', '--', one.repeat(n));
 }
 
 // ---------- fitting a window to the phone ----------
@@ -208,7 +221,7 @@ class Watcher {
     const { text } = cap;
     const now = Date.now();
     const first = this.status === 'unknown';
-    if (cap.ansi !== this.cap?.ansi || cap.w !== this.cap?.w || cap.h !== this.cap?.h) {
+    if (cap.ansi !== this.cap?.ansi || cap.w !== this.cap?.w || cap.h !== this.cap?.h || cap.mouse !== this.cap?.mouse) {
       this.cap = cap;
       this.text = text;
       this.choices = choices(text);
@@ -232,7 +245,7 @@ class Watcher {
   }
   paneMsg() {
     const c = this.cap || { ansi: '', w: 0, h: 0 };
-    return { type: 'pane', target: this.target, text: c.ansi, ansi: true, w: c.w, h: c.h, cx: c.cx, cy: c.cy, choices: this.choices || [] };
+    return { type: 'pane', target: this.target, text: c.ansi, ansi: true, w: c.w, h: c.h, cx: c.cx, cy: c.cy, alt: c.alt, mouse: c.mouse, choices: this.choices || [] };
   }
   setStatus(s) {
     if (s === this.status) return;
@@ -556,6 +569,10 @@ function handleClient(ws) {
         case 'key':
           if (!current) throw new Error('open an agent first');
           for (const k of [].concat(m.keys || m.key)) await sendKey(current.target, k);
+          break;
+        case 'wheel': // { up: bool, n: ticks, x, y: 1-based cell }
+          if (!current) throw new Error('open an agent first');
+          await sendWheel(current.target, current.cap, !!m.up, m.n, m.x, m.y);
           break;
         case 'resize': // { cols, rows } while viewing, or { cols: 0 } to give the window its size back
           if (!current) throw new Error('open an agent first');

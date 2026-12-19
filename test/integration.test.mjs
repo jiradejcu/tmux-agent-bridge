@@ -133,6 +133,34 @@ t('needs you → answer from the phone → idle', async () => {
   p.close();
 });
 
+t('a swipe reaches a full-screen app as mouse-wheel ticks', async () => {
+  // a fake TUI: alternate screen + SGR mouse mode, prints what it receives
+  const app = path.join(TMP, 'tui.py');
+  fs.writeFileSync(app, [
+    'import os, sys, tty',
+    'tty.setraw(0)',
+    'sys.stdout.write("\\x1b[?1049h\\x1b[?1000h\\x1b[?1006h\\x1b[Hready\\r\\n"); sys.stdout.flush()',
+    'buf = b""',
+    'while b"q" not in buf:',
+    '    buf += os.read(0, 64)',
+    '    sys.stdout.write("got:" + buf.decode().replace("\\x1b", "ESC") + "\\r\\n"); sys.stdout.flush()',
+    'sys.stdout.write("\\x1b[?1000l\\x1b[?1006l\\x1b[?1049l"); sys.stdout.flush()',
+  ].join('\n'));
+  const p = await phone(secretB);
+  await p.send({ type: 'subscribe', target: 'agent:0' });
+  await p.send({ type: 'send', text: `python3 ${app}` });
+  await p.next((m) => m.type === 'pane' && m.alt && m.mouse && /ready/.test(m.text), 10000);
+  await p.send({ type: 'wheel', up: true, n: 2, x: 3, y: 4 });
+  await p.next((m) => m.type === 'pane' && m.text.includes('got:ESC[<64;3;4MESC[<64;3;4M'), 10000);
+  p.msgs.length = 0; // older panes (before the app started) would match "not alt" below
+  await p.send({ type: 'send', text: 'q', enter: false });
+  await p.next((m) => m.type === 'pane' && !m.alt, 10000);
+  // a pane without mouse input refuses wheel ticks
+  await p.send({ type: 'wheel', up: true, n: 1, x: 1, y: 1 });
+  assert.match((await p.next((m) => m.type === 'error', 10000)).message, /mouse/);
+  p.close();
+});
+
 t('chat to a second machine', async () => {
   const p = await phone(secretB);
   assert.equal((await p.next((m) => m.type === 'hello')).name, 'beta');

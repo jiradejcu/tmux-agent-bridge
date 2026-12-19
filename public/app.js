@@ -616,7 +616,7 @@
     showJump();
   }
   function showJump() {
-    jumpBtn.hidden = pinned && !unseen;
+    jumpBtn.hidden = pinned && !unseen && appUp <= 0;
     jumpBtn.classList.toggle('new', unseen);
   }
   document.addEventListener('selectionchange', () => {
@@ -632,7 +632,105 @@
   }, { passive: true });
   // the view got shorter/taller (keyboard, quick replies, rotation): stay at the bottom if we were
   new ResizeObserver(() => { if (pinned) { ownScroll = true; toBottom(); } }).observe(term);
-  jumpBtn.onclick = () => { pinned = true; unseen = false; showJump(); toBottom(); };
+  jumpBtn.onclick = () => {
+    pinned = true; unseen = false;
+    // our tick count is only an estimate; extra ticks at the bottom do nothing
+    if (appUp > 0) { wheel(-Math.max(60, appUp * 2)); appUp = 0; }
+    showJump(); toBottom();
+  };
+
+  // ----- full-screen apps (Claude Code, Codex, vim, less…) keep their own history -----
+  // tmux only has their visible screen, so a swipe can't scroll our copy. Instead, when
+  // the pane takes mouse input, a vertical swipe becomes mouse-wheel ticks for the app
+  // (about one per line of finger travel, with a glide after a flick), like a trackpad.
+  let appUp = 0; // wheel ticks scrolled up in the app, so ↓ can come back down
+  const appScroll = () => pane.alt && pane.mouse;
+  let wheelQ = 0, wheelAt = null, wheelTimer = null;
+  function wheel(ticks, at) {
+    wheelQ += ticks;
+    if (at) wheelAt = at;
+    if (!wheelTimer) wheelTimer = setTimeout(flushWheel, 40);
+  }
+  function flushWheel() {
+    wheelTimer = null;
+    let n = Math.round(wheelQ);
+    if (!n || !view.conn) { wheelQ = 0; return; }
+    wheelQ -= n;
+    const at = wheelAt || { x: Math.ceil(pane.w / 2), y: Math.ceil(pane.h / 2) };
+    while (n) {
+      const k = Math.max(-30, Math.min(30, n));
+      view.conn.send({ type: 'wheel', up: k > 0, n: Math.abs(k), x: at.x, y: at.y }, true);
+      n -= k;
+    }
+  }
+  // which cell of the pane is under a point (for apps that scroll the region under the mouse)
+  function cellAt(cx, cy) {
+    const r = term.getBoundingClientRect(), cs = getComputedStyle(term), ch = charSize(parseFloat(cs.fontSize));
+    return {
+      x: Math.floor((cx - r.left - parseFloat(cs.paddingLeft)) / ch.w) + 1,
+      y: Math.floor((cy - r.top - parseFloat(cs.paddingTop) + term.scrollTop) / ch.h) + 1,
+    };
+  }
+  // can our own copy still scroll that way? (Fit/Pan, or a screen taller than the view)
+  const nativeCan = (up) => (up ? term.scrollTop > 0 : fromBottom() > 1);
+  let drag = null, glide = null;
+  function lineH() { return charSize(parseFloat(getComputedStyle(term).fontSize)).h || 16; }
+  function addTravel(px) { // px > 0: finger moved down = older content = wheel up
+    drag.acc += px;
+    // apps scroll ~3 lines per wheel tick (Claude Code ~2.7): one tick per ~2.5 lines of
+    // finger travel keeps the text moving with the finger
+    const lh = lineH() * 2.5;
+    const ticks = Math.trunc(drag.acc / lh);
+    if (!ticks) return;
+    drag.acc -= ticks * lh;
+    appUp = Math.max(0, appUp + ticks);
+    wheel(ticks, drag.at);
+    showJump();
+  }
+  term.addEventListener('touchstart', (e) => {
+    cancelAnimationFrame(glide);
+    if (e.touches.length !== 1) { drag = null; return; }
+    const t = e.touches[0];
+    drag = { x0: t.clientX, y0: t.clientY, y: t.clientY, t: performance.now(), v: 0, acc: 0, app: null, at: cellAt(t.clientX, t.clientY) };
+  }, { passive: true });
+  term.addEventListener('touchmove', (e) => {
+    if (!drag || e.touches.length !== 1) return;
+    const t = e.touches[0], now = performance.now();
+    const dy = t.clientY - drag.y;
+    if (drag.app === null) {
+      const tx = t.clientX - drag.x0, ty = t.clientY - drag.y0;
+      if (Math.hypot(tx, ty) < 6) return;
+      // vertical swipe on an app that scrolls itself, where our copy can't scroll further
+      drag.app = appScroll() && Math.abs(ty) > Math.abs(tx) && !nativeCan(ty > 0);
+    }
+    if (!drag.app) return;
+    e.preventDefault();
+    drag.v = 0.7 * drag.v + 0.3 * (dy / Math.max(1, now - drag.t));
+    drag.y = t.clientY; drag.t = now;
+    addTravel(dy);
+  }, { passive: false });
+  term.addEventListener('touchend', () => {
+    if (!drag?.app || Math.abs(drag.v) < 0.25) { drag = null; return; }
+    // flick: keep scrolling and slow down
+    let v = drag.v, last = performance.now();
+    const step = (now) => {
+      const dt = now - last; last = now;
+      addTravel(v * dt);
+      v *= Math.pow(0.996, dt);
+      if (Math.abs(v) > 0.05 && drag) glide = requestAnimationFrame(step);
+      else drag = null;
+    };
+    glide = requestAnimationFrame(step);
+  });
+  // a desktop browser's wheel/trackpad, same idea
+  term.addEventListener('wheel', (e) => {
+    if (!appScroll() || nativeCan(e.deltaY < 0)) return;
+    e.preventDefault();
+    const ticks = -e.deltaY / (e.deltaMode === 1 ? 3 : lineH() * 2.5);
+    appUp = Math.max(0, appUp + ticks);
+    wheel(ticks, cellAt(e.clientX, e.clientY));
+    showJump();
+  }, { passive: false });
 
   // ----- pinch to zoom the text (snaps to sizes, like a terminal's font steps) -----
   let pinch = null;
@@ -681,7 +779,8 @@
         case 'pane': {
           if (this.target !== m.target) { this.target = m.target; this.renderTargets(); layout(true); }
           const resized = m.w !== pane.w;
-          pane = { w: m.w || 0, h: m.h || 0 };
+          pane = { w: m.w || 0, h: m.h || 0, alt: !!m.alt, mouse: !!m.mouse };
+          term.classList.toggle('appscroll', appScroll());
           if (resized && mode === 'fit') layout();
           renderChoices(m.choices);
           renderPane(m);
@@ -720,6 +819,7 @@
     view.target = target;
     view.jumpToBottom = true;
     pane = { w: 0, h: 0 };
+    appUp = 0;
     lastFit = '';
     term.textContent = '';
     renderChoices([]);
