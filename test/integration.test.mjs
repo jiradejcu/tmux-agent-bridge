@@ -165,6 +165,32 @@ t('a swipe reaches a full-screen app as mouse-wheel ticks', async () => {
   p.close();
 });
 
+t('windows running Claude are named after its session; renaming from the phone', async () => {
+  // a fake "claude": a copy of python3 named claude (tmux reads the process name) that sets
+  // the terminal title the way Claude Code does, then waits
+  const bin = path.join(TMP, 'bin');
+  fs.mkdirSync(bin, { recursive: true });
+  fs.copyFileSync(execFileSync('sh', ['-c', 'command -v python3']).toString().trim(), path.join(bin, 'claude'));
+  fs.chmodSync(path.join(bin, 'claude'), 0o755);
+  const p = await phone(secretB);
+  await p.send({ type: 'newwindow' }); // no name: tmux names it
+  const pane = await p.next((m) => m.type === 'pane' && m.target !== 'agent:0', 10000);
+  const id = pane.target;
+  const name = () => tmux(sockB, 'display-message', '-p', '-t', id, '#{window_name}').trim();
+  await p.send({ type: 'send', text: `${path.join(bin, 'claude')} -c 'import sys,time; sys.stdout.write("\\033]2;\u2733 Fix login bug\\007"); sys.stdout.flush(); time.sleep(60)'` });
+  await until(async () => name() === 'Fix login bug', 10000, 'window named after the Claude session');
+  // renamed by hand: the name sticks
+  await p.send({ type: 'renamewindow', target: id, name: 'ทดสอบ mine' });
+  await until(async () => name() === 'ทดสอบ mine', 5000, 'renamed');
+  await new Promise((r) => setTimeout(r, 3500));
+  assert.equal(name(), 'ทดสอบ mine');
+  // empty name: automatic again
+  await p.send({ type: 'renamewindow', target: id, name: '' });
+  await until(async () => name() === 'Fix login bug', 10000, 'automatic again');
+  await p.send({ type: 'killwindow', target: id });
+  p.close();
+});
+
 t('chat to a second machine', async () => {
   const p = await phone(secretB);
   assert.equal((await p.next((m) => m.type === 'hello')).name, 'beta');

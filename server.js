@@ -34,6 +34,7 @@ const cfg = {
   idleMs: Number(process.env.IDLE_MS || 6000),
   promptMs: Number(process.env.PROMPT_MS || 1500), // quiet time when the screen is an unmistakable prompt
   historyLines: Number(process.env.HISTORY_LINES || 400),
+  autoRename: process.env.AUTO_RENAME !== '0',
   ntfyUrl: process.env.NTFY_URL || '', // e.g. https://ntfy.sh/my-secret-topic
   pushFile: process.env.PUSH_FILE || path.join(process.env.HOME || '.', '.config/tmux-agent-bridge/push.json'),
   notifyIdle: process.env.NOTIFY_IDLE === '1',
@@ -129,40 +130,72 @@ async function ensureSession() {
   }
 }
 
+// Windows running Claude Code are named after its session: Claude puts the topic in the
+// terminal title ("✳ Fix login bug", a spinner in front while it works), which tmux keeps
+// as #{pane_title}. tmux does the renaming (automatic-rename), so the name is the same in
+// the app and in tmux's status bar, and a window you renamed by hand keeps its name.
+// Only replaces tmux's default format, never one you set yourself.
+const TMUX_DEFAULT_RENAME = '#{?pane_in_mode,[tmux],#{pane_current_command}}#{?pane_dead,[dead],}';
+const CLAUDE_RENAME = `#{?#{==:#{pane_current_command},claude},#{=32:#{s/^[^ ]+ //:pane_title}},${TMUX_DEFAULT_RENAME}}`;
+async function setupAutoRename() {
+  if (!cfg.autoRename) return;
+  try {
+    const { stdout } = await tmux('show-options', '-gwv', 'automatic-rename-format');
+    const cur = stdout.trim();
+    if (cur === CLAUDE_RENAME) return;
+    if (cur !== TMUX_DEFAULT_RENAME) { console.log('[tmux] automatic-rename-format is customised; not naming windows after Claude sessions'); return; }
+    await tmux('set-option', '-gw', 'automatic-rename-format', CLAUDE_RENAME);
+    console.log('[tmux] windows running Claude Code are named after their session');
+  } catch (e) {
+    console.warn('[tmux] auto-rename:', e.message);
+  }
+}
+
 async function listTargets() {
   try {
     const { stdout } = await tmux(
       // tmux escapes control chars like \t in -F output, so use a printable separator
-      'list-windows', '-a', '-F', '#{session_name}:#{window_index}|~|#{window_name}|~|#{pane_current_command}'
+      'list-windows', '-a', '-F', '#{session_name}:#{window_index}|~|#{window_name}|~|#{pane_current_command}|~|#{automatic-rename}|~|#{E:automatic-rename-format}'
     );
     return stdout.trim().split('\n').filter(Boolean).map((l) => {
-      const [id, name, cmd] = l.split('|~|');
-      return { id, name, cmd };
+      const [id, name, cmd, auto, autoName] = l.split('|~|');
+      return { id, name, cmd, auto: auto === '1', autoName };
     });
   } catch {
     return [];
   }
 }
 
+// a window name from the phone: any text, no control characters, kept short
+const cleanName = (n) => String(n ?? '').replace(/[\x00-\x1f\x7f]/g, '').trim().slice(0, 40);
+
 const validTarget = (t) => typeof t === 'string' && /^[\w.\-]+:\d+$/.test(t);
 
-// The pane with its colors (-e: SGR escapes), plus its size and cursor, in one tmux call.
-// The info line starts with a printable marker: tmux rewrites control characters in
-// format output depending on the locale (\x01 came out as "\001" or "_"), and then the
-// line leaked onto the screen as "\00147 34 26".
+// The pane in one tmux call: its rows with colors (-e: SGR escapes) for the phone to
+// show, the same lines joined where tmux wrapped them (-J) for reading prompts (a footer
+// wrapped at phone width must still read "esc to cancel"), then its size and cursor.
+// Parts are split by printable markers: tmux rewrites control characters in format
+// output depending on the locale (\x01 came out as "\001" or "_", and the info line
+// leaked onto the screen as "\00147 34 26").
 const MARK = `@@tab-info-${crypto.randomBytes(6).toString('hex')}@@`;
+const JOIN = `@@tab-joined-${crypto.randomBytes(6).toString('hex')}@@`;
 const INFO = MARK + '#{pane_width} #{pane_height} #{cursor_x} #{cursor_y} #{window_width} #{window_height} #{alternate_on} #{mouse_any_flag} #{mouse_sgr_flag}';
 async function capture(target) {
+  const S = `-${cfg.historyLines}`;
   const { stdout } = await tmux(
-    'capture-pane', '-p', '-e', '-J', '-t', target, '-S', `-${cfg.historyLines}`, ';',
+    'capture-pane', '-p', '-e', '-t', target, '-S', S, ';',
+    'display-message', '-p', '-t', target, JOIN, ';',
+    'capture-pane', '-p', '-J', '-t', target, '-S', S, ';',
     'display-message', '-p', '-t', target, INFO
   );
-  const cut = stdout.lastIndexOf(MARK);
-  if (cut < 0) throw new Error('tmux info line missing');
+  const cut = stdout.lastIndexOf(MARK), mid = stdout.lastIndexOf(JOIN, cut);
+  if (cut < 0 || mid < 0) throw new Error('tmux info line missing');
   const [w, h, cx, cy, ww, wh, alt, mouse, sgr] = stdout.slice(cut + MARK.length).trim().split(' ').map(Number);
-  // trailing blank lines (and the color resets tmux puts on them) aren't content
-  const ansi = stdout.slice(0, cut).replace(/(?:\s|\x1b\[[0-9;:]*m)+$/, '');
-  return { ansi, text: stripAnsi(ansi), w, h, cx, cy, ww, wh, alt: !!alt, mouse: !!mouse, sgr: !!sgr };
+  // history + every row of the screen, blank ones too: the phone lays the screen out
+  // like a terminal, so after `clear`/`reset` the prompt is at the top, not under old output
+  const ansi = stdout.slice(0, mid).replace(/\n$/, '');
+  const text = stdout.slice(mid + JOIN.length + 1, cut).replace(/\s+$/, '');
+  return { ansi, text, w, h, cx, cy, ww, wh, alt: !!alt, mouse: !!mouse, sgr: !!sgr };
 }
 
 async function sendText(target, text, enter = true) {
@@ -329,8 +362,23 @@ class Watcher {
 const watchers = new Map();
 let targetList = [];
 
+// tmux re-evaluates automatic names only when a pane prints something, and an idle
+// Claude prints nothing; apply the name ourselves (and keep automatic-rename on, so it
+// keeps following what runs there). Windows renamed by hand have it off: left alone.
+async function applyAutoNames(list) {
+  if (!cfg.autoRename) return list;
+  for (const t of list) {
+    if (!t.auto || !t.autoName || t.autoName === t.name) continue;
+    try {
+      await tmux('rename-window', '-t', t.id, t.autoName, ';', 'set-option', '-w', '-t', t.id, 'automatic-rename', 'on');
+      t.name = t.autoName;
+    } catch {}
+  }
+  return list;
+}
+
 async function syncTargets() {
-  const list = await listTargets();
+  const list = (await applyAutoNames(await listTargets())).map(({ id, name, cmd }) => ({ id, name, cmd }));
   const ids = new Set(list.map((t) => t.id));
   let changed = list.length !== targetList.length || list.some((t, i) => JSON.stringify(t) !== JSON.stringify(targetList[i]));
   for (const t of list) if (!watchers.has(t.id)) watchers.set(t.id, new Watcher(t.id));
@@ -645,11 +693,12 @@ function handleClient(ws) {
           await current.tick().catch(() => {});
           break;
         case 'newwindow': {
-          const name = String(m.name || 'agent').replace(/[^\w.-]/g, '').slice(0, 30) || 'agent';
+          // no name: tmux names it after what runs there (the Claude session, see setupAutoRename)
+          const name = cleanName(m.name);
           const dir = process.env.AGENT_DIR || process.env.HOME || '/';
           // the session may have been closed since startup (last window exited): recreate it
           await ensureSession();
-          const { stdout } = await tmux('new-window', '-P', '-F', '#{session_name}:#{window_index}', '-t', `${cfg.session}:`, '-n', name, '-c', dir);
+          const { stdout } = await tmux('new-window', '-P', '-F', '#{session_name}:#{window_index}', '-t', `${cfg.session}:`, ...(name ? ['-n', name] : []), '-c', dir);
           const id = stdout.trim();
           if (m.startAgent && process.env.AGENT_CMD) await sendText(id, process.env.AGENT_CMD, true);
           await syncTargets();
@@ -659,6 +708,14 @@ function handleClient(ws) {
         case 'upload': { // { id, i, n, ext, data: base64 } → { type: 'uploaded', id, path }
           const file = receiveUpload(uploads, m);
           if (file) { console.log(`[upload] ${file}`); reply({ type: 'uploaded', id: m.id, path: file }); }
+          break;
+        }
+        case 'renamewindow': { // { target, name }; empty name = automatic again
+          if (!validTarget(m.target)) throw new Error('bad target');
+          const name = cleanName(m.name);
+          if (name) await tmux('rename-window', '-t', m.target, name);
+          else await tmux('set-option', '-w', '-t', m.target, 'automatic-rename', 'on');
+          await syncTargets();
           break;
         }
         case 'killwindow': {
@@ -719,6 +776,7 @@ for (const sig of ['SIGTERM', 'SIGINT']) {
 }
 
 await ensureSession();
+await setupAutoRename();
 await syncTargets();
 setInterval(() => syncTargets().catch(() => {}), 3000);
 

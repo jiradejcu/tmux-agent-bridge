@@ -67,6 +67,7 @@
       <hr>
       <button data-act="newwindow">New window</button>
       <button data-act="newagent">New window + start agent</button>
+      <button data-act="renamewindow">Rename window</button>
       <button data-act="killwindow" class="danger">Close this window</button>
     </div>
 
@@ -119,7 +120,7 @@
       </div>
       <form id="chat">
         <button type="button" id="liveBtn" class="ghost" aria-pressed="false" title="Live: every key goes straight to the pane">Live</button>
-        <button type="button" id="imgBtn" class="ghost" aria-label="Attach image" title="Send an image (or paste one into the box)">
+        <button type="button" id="imgBtn" class="ghost" aria-label="Image" title="Paste or choose an image for the agent">
           <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg>
         </button>
         <input type="file" id="imgInput" accept="image/*" hidden>
@@ -129,6 +130,11 @@
         </button>
       </form>
     </footer>
+  </div>
+
+  <div id="imgMenu" class="menu" hidden>
+    <button data-img="paste">📋 Paste image</button>
+    <button data-img="pick">🖼 Choose photo or file</button>
   </div>
 
   <dialog id="switcher" class="sheet">

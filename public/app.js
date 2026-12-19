@@ -351,8 +351,9 @@
   }
 
   function newWindow(conn, startAgent) {
-    const name = prompt(`New tmux window on ${conn.label}`, 'agent');
-    if (!name) return;
+    // no name: the window names itself after what runs there (Claude's session topic);
+    // rename it later from the ⋯ menu
+    const name = '';
     if (startAgent === undefined) startAgent = !!conn.agentCmd && confirm('Start the agent command in it?');
     if (conn.send({ type: 'newwindow', name, startAgent })) {
       // the server subscribes us to the new window; open it
@@ -600,7 +601,25 @@
   // time: the quick-reply row or the keyboard appearing shrinks the view without you scrolling.
   let pendingPane = null, unseen = false, pinned = true;
   const fromBottom = () => term.scrollHeight - term.scrollTop - term.clientHeight;
-  const toBottom = () => { term.scrollTop = term.scrollHeight; };
+  const toBottom = () => termTo(term.scrollHeight);
+  // "the latest": the whole screen at the bottom of the view, as a terminal shows it. If
+  // the view is shorter than the screen (keyboard up), keep the cursor's line in view.
+  function toLatest() {
+    const max = term.scrollHeight - term.clientHeight;
+    let y = max;
+    const scr = term.querySelector('#screenTop'), cur = term.querySelector('#cursorLine');
+    if (scr && cur) {
+      // offsets are within term's content (it is positioned)
+      const lh = lineH(), top = scr.offsetTop - parseFloat(getComputedStyle(term).paddingTop);
+      // view shorter than the screen: start at the screen's first row if the cursor still
+      // fits, otherwise bring the cursor's line near the bottom of the view
+      if (top < max) y = cur.offsetTop + lh <= top + term.clientHeight ? top : cur.offsetTop + 2 * lh - term.clientHeight;
+    }
+    termTo(Math.max(0, Math.min(max, y)));
+  }
+  // our own scrolling is told apart from the user's by where it lands
+  let ownTop = -1;
+  function termTo(y) { term.scrollTop = y; ownTop = term.scrollTop; }
   function renderPane(m) {
     const sel = getSelection();
     // don't pull the text out from under a selection you're making
@@ -608,10 +627,22 @@
     pendingPane = null;
     const gap = fromBottom();
     if (view.jumpToBottom) pinned = true;
-    term.innerHTML = m.ansi ? ansiToHtml(m.text) : esc(m.text);
+    let html = m.ansi ? ansiToHtml(m.text) : esc(m.text);
+    // mark the cursor's line (the screen is the last m.h lines)
+    if (m.h && m.cy != null) {
+      const lines = m.text.split('\n').length;
+      const want = lines - m.h + m.cy;
+      // offsets of line starts in the html (styles never contain newlines)
+      const starts = [0];
+      for (let i = html.indexOf('\n'); i >= 0; i = html.indexOf('\n', i + 1)) starts.push(i + 1);
+      const mark = (line, id) => { if (line >= 0 && line < starts.length) html = `${html.slice(0, starts[line])}<span id="${id}"></span>${html.slice(starts[line])}`; };
+      mark(want, 'cursorLine'); // later line first, so the earlier offset stays valid
+      mark(lines - m.h, 'screenTop');
+    }
+    term.innerHTML = html;
     // reading history: keep the same lines in view as new output arrives below
-    if (pinned) { toBottom(); unseen = false; }
-    else { term.scrollTop = term.scrollHeight - term.clientHeight - gap; unseen = true; }
+    if (pinned) { toLatest(); unseen = false; }
+    else { termTo(term.scrollHeight - term.clientHeight - gap); unseen = true; }
     view.jumpToBottom = false;
     showJump();
   }
@@ -622,21 +653,21 @@
   document.addEventListener('selectionchange', () => {
     if (pendingPane && getSelection().isCollapsed) renderPane(pendingPane);
   });
-  // only a scroll the user makes changes `pinned` (ours set the flag first)
-  let ownScroll = false;
+  // only a scroll the user makes changes `pinned`
   term.addEventListener('scroll', () => {
-    if (ownScroll) { ownScroll = false; return; }
-    pinned = fromBottom() < 24;
+    if (Math.abs(term.scrollTop - ownTop) < 2) return;
+    ownTop = -1;
+    pinned = fromBottom() < 24 || term.scrollTop >= (term.querySelector('#screenTop')?.offsetTop ?? Infinity) - 30;
     if (pinned) unseen = false;
     showJump();
   }, { passive: true });
   // the view got shorter/taller (keyboard, quick replies, rotation): stay at the bottom if we were
-  new ResizeObserver(() => { if (pinned) { ownScroll = true; toBottom(); } }).observe(term);
+  new ResizeObserver(() => { if (pinned) toLatest(); }).observe(term);
   jumpBtn.onclick = () => {
     pinned = true; unseen = false;
     // our tick count is only an estimate; extra ticks at the bottom do nothing
     if (appUp > 0) { wheel(-Math.max(60, appUp * 2)); appUp = 0; }
-    showJump(); toBottom();
+    showJump(); toLatest();
   };
 
   // ----- full-screen apps (Claude Code, Codex, vim, less…) keep their own history -----
@@ -978,7 +1009,7 @@
     if (view.conn.send({ type: 'send', text, enter: true })) {
       msg.value = ''; grow();
       view.jumpToBottom = true;
-      term.scrollTop = term.scrollHeight;
+      pinned = true; toLatest();
     }
   };
   // ----- images: the picker or a paste → shrunk on the phone → chunks → a file on the machine,
@@ -1030,7 +1061,36 @@
     grow();
     toast('Image saved: add a message and Send', 2500);
   }
-  $('#imgBtn').onclick = () => $('#imgInput').click();
+  // the image button offers the clipboard (a screenshot you just copied) or the photo picker
+  const imgMenu = $('#imgMenu');
+  $('#imgBtn').onclick = (e) => {
+    e.stopPropagation();
+    const open = imgMenu.hidden;
+    document.querySelectorAll('.menu').forEach((x) => (x.hidden = true));
+    if (!open) return;
+    imgMenu.hidden = false;
+    const r = $('#imgBtn').getBoundingClientRect();
+    imgMenu.style.left = `${Math.max(6, r.left)}px`;
+    imgMenu.style.top = `${r.top - imgMenu.offsetHeight - 6}px`;
+  };
+  async function pasteImage() {
+    if (!navigator.clipboard?.read) { toast('This browser can\'t read images from the clipboard: long-press the message box → Paste', 4500); return; }
+    try {
+      for (const item of await navigator.clipboard.read()) {
+        const type = item.types.find((t) => t.startsWith('image/'));
+        if (type) { const blob = await item.getType(type); sendImage(new File([blob], `paste.${type.split('/')[1]}`, { type })); return; }
+      }
+      toast('No image on the clipboard: copy one first', 3000);
+    } catch (err) {
+      toast(err.name === 'NotAllowedError' ? 'Clipboard access was not allowed' : `Clipboard: ${err.message || err}`, 3500);
+    }
+  }
+  imgMenu.onclick = (e) => {
+    const act = e.target.closest('button')?.dataset.img;
+    imgMenu.hidden = true;
+    if (act === 'paste') pasteImage();
+    if (act === 'pick') $('#imgInput').click();
+  };
   $('#imgInput').onchange = (e) => { const f = e.target.files?.[0]; e.target.value = ''; sendImage(f); };
   msg.addEventListener('paste', (e) => {
     const f = [...(e.clipboardData?.files || [])].find((x) => x.type.startsWith('image/'));
@@ -1068,6 +1128,11 @@
       if (!c.agentCmd) toast('Set AGENT_CMD on that machine first');
       else newWindow(c, true);
     }
+    if (act === 'renamewindow' && view.target) {
+      const cur = c.targets.find((t) => t.id === view.target)?.name || '';
+      const name = prompt(`Rename ${view.target} on ${c.label}\n(empty = name it after its Claude session again)`, cur);
+      if (name !== null) c.send({ type: 'renamewindow', target: view.target, name });
+    }
     if (act === 'killwindow' && view.target && confirm(`Close tmux window ${view.target} on ${c.label}? Whatever runs in it is killed.`)) {
       c.send({ type: 'killwindow', target: view.target });
       history.state?.s ? history.back() : showHome();
@@ -1094,7 +1159,7 @@
     const fitVV = () => {
       document.documentElement.style.setProperty('--vvh', `${vv.height}px`);
       document.documentElement.style.setProperty('--vvt', `${vv.offsetTop}px`);
-      if (pinned) toBottom();
+      if (pinned) toLatest();
     };
     vv.addEventListener('resize', fitVV);
     vv.addEventListener('scroll', fitVV);

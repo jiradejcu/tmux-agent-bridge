@@ -107,7 +107,10 @@ The machine list and secrets live in the app's local storage on your phone.
   its path lands in the box: add a message and Send, and the agent opens the file. For Claude Code, add that folder to
   `permissions.additionalDirectories` in `~/.claude/settings.json` so it reads it without asking.
 - **Header**: tap the window name for every agent on every machine (needs you / working / idle); ‹ back;
-  ⋯ for width, text size, theme (Auto/Dark/Light; the terminal itself stays dark), new/close window.
+  ⋯ for width, text size, theme (Auto/Dark/Light; the terminal itself stays dark), new/rename/close window.
+- **Window names**: a window running Claude Code is named after its session (the topic Claude shows in the
+  terminal title, e.g. "Fix login bug"), in the app and in tmux's status bar. New windows open without asking
+  for a name. **Rename window** sets your own name (it sticks); an empty name makes it automatic again.
 - **Browser**: toggle at the top. ⤢ full screen. The typing box sends text to the focused field.
   The screencast pauses while the app is in the background.
 
@@ -159,6 +162,7 @@ is reachable from the paired phone.
 | `TOKEN` | random | for the local/direct UI (`?token=`) |
 | `HOST` / `PORT` | `127.0.0.1` / `3000` | local UI |
 | `TMUX_SESSION` | `agent` | session created on start; new windows go here |
+| `AUTO_RENAME` | `1` | name windows running Claude Code after their session (its terminal title); `0` = off. Only replaces tmux's default `automatic-rename-format`; windows you renamed keep their name |
 | `AGENT_CMD`, `AGENT_DIR` | `claude` (via install.sh) / `$HOME` | started in new sessions/windows |
 | `CHROME_URL` | `http://127.0.0.1:9222` | |
 | `CHROME_HEADLESS` | `auto` | `auto` = headless when there's no display |
@@ -176,7 +180,13 @@ is reachable from the paired phone.
 | `JPEG_QUALITY`, `SCREENCAST_MAX_WIDTH/HEIGHT` | `60`, `900`, `1600` | lower = less mobile data |
 
 After editing: `systemctl --user restart tab-bridge tab-chrome`.
-To update a machine to the latest code: `./install.sh --update` (git pull, npm deps, restart the bridge; config and tmux windows stay). Logs: `journalctl --user -u tab-bridge -f`.
+Machines update themselves: every hour `tab-update.timer` checks GitHub and, when there are new commits, runs
+`./install.sh --update` (git pull, npm deps, restart the bridge; config and tmux windows stay). A copy with local
+changes or commits of its own is left alone. Turn it off with `./install.sh --update --no-auto-update` (back on:
+`--auto-update`); logs: `journalctl --user -u tab-update`. To update right now: `./install.sh --update`.
+Machines installed before auto-update existed get it with `git pull && ./install.sh --update`.
+The phone app itself is served by the relay: redeploy it (`cd relay && npx wrangler deploy`) for app changes.
+Bridge logs: `journalctl --user -u tab-bridge -f`.
 
 ## Alternative: direct mode over Tailscale (no relay)
 

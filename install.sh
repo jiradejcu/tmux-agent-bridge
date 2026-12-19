@@ -15,13 +15,17 @@
 #   --port N               bridge port (default 3000)
 #   --ntfy URL             push notifications, e.g. https://ntfy.sh/some-long-random-topic
 #   --tailscale-serve      (instead of --relay) expose the bridge on your tailnet with `tailscale serve`
+#   --no-auto-update       don't update this machine from GitHub by itself (default: checks hourly)
+#   --auto-update          turn hourly auto-update back on
 #
 # Update an installed machine to the latest code (git pull, npm deps, restart the bridge;
 # config, services and the agent's tmux windows are left alone):
 #   ./install.sh --update
+# Installed machines also do this by themselves every hour (tab-update.timer), skipping a
+# copy with local changes. Logs: journalctl --user -u tab-update
 set -euo pipefail
 
-UPDATE=0 AGENT_SET=0 RELAY="" RELAY_KEY_ARG="" AGENT_CMD="claude" AGENT_DIR="$HOME" HEADFUL=0 NO_CHROME=0 PORT=3000 NTFY="" TS_SERVE=0
+UPDATE=0 PULLED=0 AUTO_UPDATE="" AGENT_SET=0 RELAY="" RELAY_KEY_ARG="" AGENT_CMD="claude" AGENT_DIR="$HOME" HEADFUL=0 NO_CHROME=0 PORT=3000 NTFY="" TS_SERVE=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --relay) RELAY="${2%/}"; shift 2 ;;
@@ -35,6 +39,9 @@ while [ $# -gt 0 ]; do
     --ntfy) NTFY="$2"; shift 2 ;;
     --tailscale-serve) TS_SERVE=1; shift ;;
     --update) UPDATE=1; shift ;;
+    --update-pulled) UPDATE=1; PULLED=1; shift ;; # internal: --update after the pull, running the new install.sh
+    --auto-update) AUTO_UPDATE=1; shift ;;
+    --no-auto-update) AUTO_UPDATE=0; shift ;;
     -h|--help) sed -n '2,/^set -euo/{/^#/p}' "$0"; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 1 ;;
   esac
@@ -57,16 +64,61 @@ set_agent_cmd() {
   fi
 }
 
+# hourly self-update from GitHub (tab-update.timer -> bin/auto-update.sh); AUTO_UPDATE=0 in $CONF turns it off
+install_updater() {
+  [ -f "$CONF" ] || return 0
+  if [ -n "$AUTO_UPDATE" ]; then setvar AUTO_UPDATE "$AUTO_UPDATE"; fi
+  local on; on="$(sed -n 's/^AUTO_UPDATE=//p' "$CONF" | tail -1)"
+  mkdir -p "$UNIT_DIR"
+  cat > "$UNIT_DIR/tab-update.service" <<UNIT
+[Unit]
+Description=Update tmux-agent-bridge from GitHub
+
+[Service]
+Type=oneshot
+WorkingDirectory=$APP_DIR
+Environment=PATH=$(dirname "$(command -v node)"):/usr/local/bin:/usr/bin:/bin
+ExecStart=$APP_DIR/bin/auto-update.sh
+UNIT
+  cat > "$UNIT_DIR/tab-update.timer" <<UNIT
+[Unit]
+Description=Check GitHub for tmux-agent-bridge updates every hour
+
+[Timer]
+OnBootSec=10min
+OnUnitActiveSec=1h
+RandomizedDelaySec=10min
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+UNIT
+  systemctl --user daemon-reload
+  if [ "$on" = 0 ]; then
+    systemctl --user disable --now tab-update.timer 2>/dev/null || true
+    say "Auto-update is off (AUTO_UPDATE=0)"
+  else
+    systemctl --user enable --now tab-update.timer >/dev/null 2>&1
+    say "Auto-update is on: checks GitHub every hour (journalctl --user -u tab-update)"
+  fi
+}
+
 if [ "$UPDATE" = 1 ]; then
   cd "$APP_DIR"
-  if [ -d .git ]; then
+  if [ -d .git ] && [ "$PULLED" = 0 ]; then
     say "Pulling the latest code"
     git pull --ff-only || { echo "git pull failed (local changes?). Fix it, then run ./install.sh --update again." >&2; exit 1; }
+    # carry on with the install.sh just pulled, so updates can change the update steps too
+    args=(--update-pulled)
+    if [ -n "$AUTO_UPDATE" ]; then if [ "$AUTO_UPDATE" = 1 ]; then args+=(--auto-update); else args+=(--no-auto-update); fi; fi
+    if [ "$AGENT_SET" = 1 ]; then if [ -n "$AGENT_CMD" ]; then args+=(--agent-cmd "$AGENT_CMD"); else args+=(--no-agent); fi; fi
+    exec "$APP_DIR/install.sh" "${args[@]}"
   fi
   say "Installing npm dependencies"
   if [ -f package-lock.json ]; then npm ci --omit=dev --silent; else npm install --omit=dev --silent; fi
   chmod +x bin/*.sh
   set_agent_cmd
+  install_updater
   say "Restarting the bridge"
   systemctl --user restart tab-bridge.service
   sleep 2
@@ -221,6 +273,7 @@ systemctl --user enable --now tab-tmux.service
 [ "$NO_CHROME" = 0 ] && systemctl --user enable --now tab-chrome.service
 systemctl --user enable --now tab-bridge.service
 systemctl --user restart tab-bridge.service
+install_updater
 
 # ---- tailscale ----
 URL="http://127.0.0.1:$PORT"
