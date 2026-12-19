@@ -51,6 +51,7 @@ function startBridge(name, sock, secret, extra = {}) {
       RELAY_URL: relay, RELAY_KEY, PAIR_SECRET: secret, LOCAL_HTTP: '0',
       IDLE_MS: '700', PROMPT_MS: '300', POLL_MS: '150', BG_POLL_MS: '250',
       CHROME_URL: 'http://127.0.0.1:1', PUSH_FILE: path.join(TMP, `${name}-push.json`), NTFY_URL: '',
+      UPLOAD_DIR: path.join(TMP, `${name}-uploads`),
       ...extra,
     },
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -205,6 +206,32 @@ t('machine offline and back', async () => {
   p.close();
 });
 
+t('new window after the session was closed recreates it', async () => {
+  const p = await phone(secretB);
+  await p.next((m) => m.type === 'hello');
+  tmux(sockB, 'kill-session', '-t', 'agent'); // last session: the tmux server exits too
+  await p.send({ type: 'newwindow', name: 'fresh' });
+  await until(async () => { try { return /fresh/.test(tmux(sockB, 'list-windows', '-t', 'agent', '-F', '#W')); } catch { return false; } }, 10000, 'window in recreated session');
+  p.close();
+});
+
+t('image from the phone: chunks through the relay → owner-only file, path back', async () => {
+  const p = await phone(secretB);
+  await p.next((m) => m.type === 'hello');
+  const img = crypto.randomBytes(400 * 1024); // 3 chunks of up to 192 KB, like the app sends
+  const C = 192 * 1024, n = Math.ceil(img.length / C);
+  for (let i = 0; i < n; i++) await p.send({ type: 'upload', id: 'it1', i, n, ext: 'png', data: img.subarray(i * C, (i + 1) * C).toString('base64') });
+  const done = await p.next((m) => m.type === 'uploaded' || m.type === 'error', 10000);
+  assert.equal(done.type, 'uploaded', done.message);
+  assert.equal(path.dirname(done.path), path.join(TMP, 'beta-uploads'));
+  assert.match(done.path, /\.png$/);
+  assert.ok(fs.readFileSync(done.path).equals(img));
+  assert.equal(fs.statSync(done.path).mode & 0o777, 0o600);
+  await p.send({ type: 'upload', id: 'it2', i: 0, n: 1, ext: 'sh', data: 'ZWNobw==' });
+  assert.match((await p.next((m) => m.type === 'error', 10000)).message, /only png/);
+  p.close();
+});
+
 t('direct mode (no relay) needs the token', async () => {
   const bad = new WebSocket(`ws://127.0.0.1:${httpA}/ws?token=nope`);
   await new Promise((res) => bad.once('unexpected-response', (_q, r) => { assert.equal(r.statusCode, 401); res(); }));
@@ -247,6 +274,14 @@ t('PWA at phone size: pair link → Needs you inbox → answer with a key button
     await page.type('#msg', 'echo typed-$((2+3))');
     await page.tap('#sendBtn');
     await page.waitForFunction(() => document.querySelector('#term')?.textContent.includes('typed-5'), { timeout: 10000 });
+    // an image picked on the phone is saved on the machine and its path lands in the message box
+    const png = path.join(TMP, 'dot.png');
+    fs.writeFileSync(png, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64'));
+    await (await page.$('#imgInput')).uploadFile(png);
+    await page.waitForFunction(() => /alpha-uploads\/[\d_-]+\.png $/.test(document.querySelector('#msg').value), { timeout: 10000 });
+    const saved = (await page.$eval('#msg', (e) => e.value)).trim();
+    assert.ok(fs.readFileSync(saved).equals(fs.readFileSync(png)));
+    await page.$eval('#msg', (e) => { e.value = ''; });
     // leaving gives the window its size back
     await page.tap('#backBtn');
     await until(async () => width() >= 100, 10000, 'window size restored');

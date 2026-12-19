@@ -15,9 +15,13 @@
 #   --port N               bridge port (default 3000)
 #   --ntfy URL             push notifications, e.g. https://ntfy.sh/some-long-random-topic
 #   --tailscale-serve      (instead of --relay) expose the bridge on your tailnet with `tailscale serve`
+#
+# Update an installed machine to the latest code (git pull, npm deps, restart the bridge;
+# config, services and the agent's tmux windows are left alone):
+#   ./install.sh --update
 set -euo pipefail
 
-RELAY="" RELAY_KEY_ARG="" AGENT_CMD="claude" AGENT_DIR="$HOME" HEADFUL=0 NO_CHROME=0 PORT=3000 NTFY="" TS_SERVE=0
+UPDATE=0 RELAY="" RELAY_KEY_ARG="" AGENT_CMD="claude" AGENT_DIR="$HOME" HEADFUL=0 NO_CHROME=0 PORT=3000 NTFY="" TS_SERVE=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --relay) RELAY="${2%/}"; shift 2 ;;
@@ -30,6 +34,7 @@ while [ $# -gt 0 ]; do
     --port) PORT="$2"; shift 2 ;;
     --ntfy) NTFY="$2"; shift 2 ;;
     --tailscale-serve) TS_SERVE=1; shift ;;
+    --update) UPDATE=1; shift ;;
     -h|--help) sed -n '2,/^set -euo/{/^#/p}' "$0"; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 1 ;;
   esac
@@ -41,6 +46,23 @@ CONF="$CONF_DIR/env"
 UNIT_DIR="$HOME/.config/systemd/user"
 say() { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
 SUDO=""; [ "$(id -u)" -ne 0 ] && SUDO="sudo"
+
+if [ "$UPDATE" = 1 ]; then
+  cd "$APP_DIR"
+  if [ -d .git ]; then
+    say "Pulling the latest code"
+    git pull --ff-only || { echo "git pull failed (local changes?). Fix it, then run ./install.sh --update again." >&2; exit 1; }
+  fi
+  say "Installing npm dependencies"
+  if [ -f package-lock.json ]; then npm ci --omit=dev --silent; else npm install --omit=dev --silent; fi
+  chmod +x bin/*.sh
+  say "Restarting the bridge"
+  systemctl --user restart tab-bridge.service
+  sleep 2
+  systemctl --user --no-pager --lines=3 status tab-bridge.service | sed -n '3p;$p'
+  say "Updated. Close and reopen the phone app to load a new version of it."
+  exit 0
+fi
 
 command -v systemctl >/dev/null || { echo "This installer needs systemd. See README for manual steps." >&2; exit 1; }
 command -v apt-get >/dev/null || { echo "This installer supports Debian/Ubuntu (apt). See README for manual steps." >&2; exit 1; }

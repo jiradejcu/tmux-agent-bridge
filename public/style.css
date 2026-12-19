@@ -229,3 +229,5 @@ dialog.sheet .agent { border-top: 1px solid var(--line); border-radius: 10px; }
 dialog.sheet .agent.here { background: color-mix(in srgb, var(--accent) 12%, transparent); }
 dialog.sheet .row { display: flex; gap: 8px; margin-top: 12px; }
 dialog.sheet .row button { flex: 1; }
+#imgBtn { min-height: 42px; padding: 0 8px; color: var(--muted); border: 1px solid var(--line); border-radius: 12px; display: grid; place-items: center; }
+#chat.live #imgBtn { display: none; }

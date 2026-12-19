@@ -102,6 +102,10 @@ The machine list and secrets live in the app's local storage on your phone.
   Empty message + Send = just Enter.
   **Live** switches it to a raw keyboard: every key goes straight to the pane (typing, Backspace, Enter, arrows) —
   for shells, editors, `less`, or editing the agent's input in place.
+- **Images**: the picture button next to the box, or paste an image into the box. The phone shrinks big photos
+  (2000 px, JPEG), the bridge saves the file in `UPLOAD_DIR` (owner-only, files older than 7 days are deleted) and
+  its path lands in the box: add a message and Send, and the agent opens the file. For Claude Code, add that folder to
+  `permissions.additionalDirectories` in `~/.claude/settings.json` so it reads it without asking.
 - **Header**: tap the window name for every agent on every machine (needs you / working / idle); ‹ back;
   ⋯ for width, text size, theme (Auto/Dark/Light; the terminal itself stays dark), new/close window.
 - **Browser**: toggle at the top. ⤢ full screen. The typing box sends text to the focused field.
@@ -167,10 +171,12 @@ is reachable from the paired phone.
 | `POLL_MS` / `BG_POLL_MS` | `700` / `2000` | pane polling for viewed / other windows |
 | `WAIT_REGEX` | built-in | what counts as "needs you" in the last lines |
 | `SHELL_PROMPT_REGEX` | `[$#%]\s*$` | last line looks like a shell prompt → idle, not "needs you" |
+| `UPLOAD_DIR` | `~/.cache/tmux-agent-bridge/uploads` | where images from the phone are saved |
 | `TMUX_SOCKET` | – | use `tmux -L <name>` (several isolated bridges on one box) |
 | `JPEG_QUALITY`, `SCREENCAST_MAX_WIDTH/HEIGHT` | `60`, `900`, `1600` | lower = less mobile data |
 
-After editing: `systemctl --user restart tab-bridge tab-chrome`. Logs: `journalctl --user -u tab-bridge -f`.
+After editing: `systemctl --user restart tab-bridge tab-chrome`.
+To update a machine to the latest code: `./install.sh --update` (git pull, npm deps, restart the bridge; config and tmux windows stay). Logs: `journalctl --user -u tab-bridge -f`.
 
 ## Alternative: direct mode over Tailscale (no relay)
 

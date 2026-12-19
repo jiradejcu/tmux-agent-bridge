@@ -788,6 +788,7 @@
         }
         case 'status': if (m.target === this.target) setStatus(m.status); break;
         case 'error': toast(m.message, 4000); break;
+        case 'uploaded': imageUploaded(m); break;
         case 'browser':
           screenMsg.hidden = !!m.connected;
           if (!m.connected) screenMsg.textContent = m.error || 'Chrome disconnected';
@@ -980,6 +981,64 @@
       term.scrollTop = term.scrollHeight;
     }
   };
+  // ----- images: the picker or a paste → shrunk on the phone → chunks → a file on the machine,
+  // whose path lands in the message box for the agent to open -----
+  const IMG_MAX_SIDE = 2000, IMG_KEEP_BYTES = 900 * 1024, CHUNK = 192 * 1024;
+  async function prepareImage(file) {
+    const ext = (file.type.split('/')[1] || '').toLowerCase();
+    // small png/jpg/gif/webp go as they are (keeps screenshots crisp, gifs animated)
+    if (['png', 'jpeg', 'gif', 'webp'].includes(ext) && file.size <= IMG_KEEP_BYTES) return { blob: file, ext };
+    const bmp = await createImageBitmap(file);
+    const k = Math.min(1, IMG_MAX_SIDE / Math.max(bmp.width, bmp.height));
+    const c = document.createElement('canvas');
+    c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
+    c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+    bmp.close?.();
+    const blob = await new Promise((res) => c.toBlob(res, 'image/jpeg', 0.85));
+    if (!blob) throw new Error('could not read the image');
+    return { blob, ext: 'jpeg' };
+  }
+  const pendingUploads = new Map(); // id → caret position to insert the path at
+  async function sendImage(file) {
+    const conn = view.conn;
+    if (!conn || !file) return;
+    if (live) setLive(false);
+    try {
+      toast('Sending image…', 1500);
+      const { blob, ext } = await prepareImage(file);
+      const bytes = new Uint8Array(await blob.arrayBuffer());
+      const b64 = (u) => { let s = ''; for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode(...u.subarray(i, i + 0x8000)); return btoa(s); };
+      const id = E2E.b64u.enc(crypto.getRandomValues(new Uint8Array(9)));
+      const n = Math.max(1, Math.ceil(bytes.length / CHUNK));
+      pendingUploads.set(id, msg.selectionStart ?? msg.value.length);
+      for (let i = 0; i < n; i++) {
+        if (!conn.send({ type: 'upload', id, i, n, ext, data: b64(bytes.subarray(i * CHUNK, (i + 1) * CHUNK)) })) { pendingUploads.delete(id); return; }
+      }
+    } catch (e) {
+      toast(`Image: ${e.message || e}`, 4000);
+    }
+  }
+  function imageUploaded(m) {
+    if (!pendingUploads.has(m.id)) return;
+    let at = Math.min(pendingUploads.get(m.id), msg.value.length);
+    pendingUploads.delete(m.id);
+    const before = msg.value.slice(0, at), after = msg.value.slice(at);
+    const ins = `${before && !/\s$/.test(before) ? ' ' : ''}${m.path} `;
+    msg.value = before + ins + after;
+    at += ins.length;
+    msg.setSelectionRange(at, at);
+    grow();
+    toast('Image saved: add a message and Send', 2500);
+  }
+  $('#imgBtn').onclick = () => $('#imgInput').click();
+  $('#imgInput').onchange = (e) => { const f = e.target.files?.[0]; e.target.value = ''; sendImage(f); };
+  msg.addEventListener('paste', (e) => {
+    const f = [...(e.clipboardData?.files || [])].find((x) => x.type.startsWith('image/'));
+    if (!f) return;
+    e.preventDefault();
+    sendImage(f);
+  });
+
   // keep the keyboard up when tapping keys (buttons would steal focus otherwise)
   document.querySelectorAll('.keys button, #choices').forEach((b) => b.addEventListener('mousedown', (e) => e.preventDefault()));
   document.querySelectorAll('[data-k]').forEach((b) => (b.onclick = () => sendKey(b.dataset.k)));

@@ -47,7 +47,65 @@ const cfg = {
   pairSecret: process.env.PAIR_SECRET || '',
   localHttp: process.env.LOCAL_HTTP !== '0',
   name: process.env.MACHINE_NAME || (await run('hostname')).stdout.trim(),
+  uploadDir: process.env.UPLOAD_DIR || path.join(process.env.HOME || '.', '.cache/tmux-agent-bridge/uploads'),
 };
+
+// ---------- images from the phone ----------
+// The phone sends an image in base64 chunks (relay frames are capped at 1 MB); the
+// bridge saves it under uploadDir (owner-only) and hands back the path, which the
+// phone drops into the message box so the agent can open the file.
+const UPLOAD_EXT = { png: 'png', jpeg: 'jpg', jpg: 'jpg', gif: 'gif', webp: 'webp' };
+const UPLOAD_MAX = 20 * 1024 * 1024;
+const UPLOAD_KEEP_MS = 7 * 24 * 3600 * 1000;
+
+function pruneUploads() {
+  let names = [];
+  try { names = fs.readdirSync(cfg.uploadDir); } catch { return; }
+  const old = Date.now() - UPLOAD_KEEP_MS;
+  for (const n of names) {
+    const f = path.join(cfg.uploadDir, n);
+    try { if (fs.statSync(f).mtimeMs < old) fs.unlinkSync(f); } catch {}
+  }
+}
+
+function saveUpload(ext, buf) {
+  fs.mkdirSync(cfg.uploadDir, { recursive: true, mode: 0o700 });
+  pruneUploads();
+  const d = new Date();
+  const p2 = (x) => String(x).padStart(2, '0');
+  const stamp = `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}_${p2(d.getHours())}${p2(d.getMinutes())}${p2(d.getSeconds())}`;
+  for (let k = 0; ; k++) {
+    const f = path.join(cfg.uploadDir, `${stamp}${k ? `-${k}` : ''}.${ext}`);
+    try {
+      fs.writeFileSync(f, buf, { flag: 'wx', mode: 0o600 });
+      return f;
+    } catch (e) {
+      if (e.code !== 'EEXIST' || k > 50) throw e;
+    }
+  }
+}
+
+// one upload in progress per id: { ext, n, parts[], size }
+function receiveUpload(uploads, m) {
+  const id = String(m.id || '');
+  const i = Number(m.i), n = Number(m.n);
+  if (!/^[\w-]{1,40}$/.test(id) || !Number.isInteger(n) || n < 1 || n > 200 || !Number.isInteger(i) || i < 0 || i >= n) throw new Error('bad upload');
+  let u = uploads.get(id);
+  if (!u) {
+    const ext = UPLOAD_EXT[String(m.ext || '').toLowerCase()];
+    if (!ext) throw new Error('only png, jpg, gif or webp images');
+    if (uploads.size >= 4) uploads.delete(uploads.keys().next().value); // drop abandoned ones
+    uploads.set(id, (u = { ext, n, parts: new Array(n), got: 0, size: 0 }));
+  }
+  if (n !== u.n || u.parts[i]) throw new Error('bad upload chunk');
+  const part = Buffer.from(String(m.data || ''), 'base64');
+  u.size += part.length;
+  if (u.size > UPLOAD_MAX) { uploads.delete(id); throw new Error('image too large (20 MB max)'); }
+  u.parts[i] = part;
+  if (++u.got < n) return null;
+  uploads.delete(id);
+  return saveUpload(u.ext, Buffer.concat(u.parts));
+}
 
 if (!cfg.token && cfg.localHttp) {
   console.warn('[warn] TOKEN is empty: anyone who can reach this port controls the agent and the browser.');
@@ -523,6 +581,7 @@ wss.on('connection', (ws) => handleClient(ws));
 // one phone/browser connection: a local WebSocket, or a VirtualSocket from the relay
 function handleClient(ws) {
   let current = null; // Watcher this client is looking at
+  const uploads = new Map(); // images arriving in chunks
   const reply = (m) => ws.readyState === 1 && ws.send(JSON.stringify(m));
   const fail = (e) => reply({ type: 'error', message: e.message || String(e) });
   clients.add(ws);
@@ -583,11 +642,18 @@ function handleClient(ws) {
         case 'newwindow': {
           const name = String(m.name || 'agent').replace(/[^\w.-]/g, '').slice(0, 30) || 'agent';
           const dir = process.env.AGENT_DIR || process.env.HOME || '/';
+          // the session may have been closed since startup (last window exited): recreate it
+          await ensureSession();
           const { stdout } = await tmux('new-window', '-P', '-F', '#{session_name}:#{window_index}', '-t', `${cfg.session}:`, '-n', name, '-c', dir);
           const id = stdout.trim();
           if (m.startAgent && process.env.AGENT_CMD) await sendText(id, process.env.AGENT_CMD, true);
           await syncTargets();
           await subscribe(id);
+          break;
+        }
+        case 'upload': { // { id, i, n, ext, data: base64 } → { type: 'uploaded', id, path }
+          const file = receiveUpload(uploads, m);
+          if (file) { console.log(`[upload] ${file}`); reply({ type: 'uploaded', id: m.id, path: file }); }
           break;
         }
         case 'killwindow': {
