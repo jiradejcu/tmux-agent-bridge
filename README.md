@@ -173,6 +173,7 @@ is reachable from the paired phone.
 | `IDLE_MS` | `6000` | quiet time before "idle"/"needs you" |
 | `PROMPT_MS` | `1500` | how long a dialog footer (`esc to cancel`, `Press enter to confirm`…) must stay up to count as "needs you" |
 | `POLL_MS` / `BG_POLL_MS` | `700` / `2000` | pane polling for viewed / other windows |
+| `FAST_POLL_MS` | `40` | polling for 1.5 s after the phone sends input (swipe, key, message), so the app's reaction shows at once |
 | `WAIT_REGEX` | built-in | what counts as "needs you" in the last lines |
 | `SHELL_PROMPT_REGEX` | `[$#%]\s*$` | last line looks like a shell prompt → idle, not "needs you" |
 | `UPLOAD_DIR` | `~/.cache/tmux-agent-bridge/uploads` | where images from the phone are saved |

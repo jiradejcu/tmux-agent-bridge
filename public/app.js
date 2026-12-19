@@ -674,10 +674,25 @@
   // our own scrolling is told apart from the user's by where it lands
   let ownTop = -1;
   function termTo(y) { term.scrollTop = y; ownTop = term.scrollTop; }
+  // While you scroll our copy (finger down, or its glide), a re-render would interrupt the
+  // scroll and drop frames: hold new output until it settles (at most 1.5s behind)
+  let touching = false, userScrollAt = 0, deferSince = 0, deferTimer = null;
+  const scrollingNow = () => (touching && !drag?.app) || performance.now() - userScrollAt < 150;
   function renderPane(m) {
     const sel = getSelection();
     // don't pull the text out from under a selection you're making
     if (sel && !sel.isCollapsed && term.contains(sel.anchorNode)) { pendingPane = m; return; }
+    if (scrollingNow() && !view.jumpToBottom) {
+      deferSince ||= performance.now();
+      if (performance.now() - deferSince < 1500) {
+        pendingPane = m;
+        clearTimeout(deferTimer);
+        deferTimer = setTimeout(() => pendingPane && renderPane(pendingPane), 160);
+        return;
+      }
+    }
+    deferSince = 0;
+    clearTimeout(deferTimer);
     pendingPane = null;
     const gap = fromBottom();
     if (view.jumpToBottom) pinned = true;
@@ -711,6 +726,7 @@
   term.addEventListener('scroll', () => {
     if (Math.abs(term.scrollTop - ownTop) < 2) return;
     ownTop = -1;
+    userScrollAt = performance.now();
     pinned = fromBottom() < 24 || term.scrollTop >= (term.querySelector('#screenTop')?.offsetTop ?? Infinity) - 30;
     if (pinned) unseen = false;
     showJump();
@@ -730,14 +746,19 @@
   // (about one per line of finger travel, with a glide after a flick), like a trackpad.
   let appUp = 0; // wheel ticks scrolled up in the app, so ↓ can come back down
   const appScroll = () => pane.alt && pane.mouse;
-  let wheelQ = 0, wheelAt = null, wheelTimer = null;
+  // the first tick goes out at once; ticks arriving within the next 30ms are batched
+  let wheelQ = 0, wheelAt = null, wheelTimer = null, wheelSent = 0;
   function wheel(ticks, at) {
     wheelQ += ticks;
     if (at) wheelAt = at;
-    if (!wheelTimer) wheelTimer = setTimeout(flushWheel, 40);
+    if (wheelTimer) return;
+    const wait = wheelSent + 30 - performance.now();
+    if (wait <= 0) flushWheel();
+    else wheelTimer = setTimeout(flushWheel, wait);
   }
   function flushWheel() {
     wheelTimer = null;
+    wheelSent = performance.now();
     let n = Math.round(wheelQ);
     if (!n || !view.conn) { wheelQ = 0; return; }
     wheelQ -= n;
@@ -772,13 +793,23 @@
     wheel(ticks, drag.at);
     showJump();
   }
+  term.addEventListener('touchstart', () => { touching = true; }, { passive: true });
+  const touchDone = () => {
+    touching = false;
+    if (pendingPane) { clearTimeout(deferTimer); deferTimer = setTimeout(() => pendingPane && renderPane(pendingPane), 160); }
+  };
+  term.addEventListener('touchend', touchDone, { passive: true });
+  term.addEventListener('touchcancel', touchDone, { passive: true });
   term.addEventListener('touchstart', (e) => {
     cancelAnimationFrame(glide);
     if (e.touches.length !== 1) { drag = null; return; }
     const t = e.touches[0];
     drag = { x0: t.clientX, y0: t.clientY, y: t.clientY, t: performance.now(), v: 0, acc: 0, app: null, at: cellAt(t.clientX, t.clientY) };
   }, { passive: true });
-  term.addEventListener('touchmove', (e) => {
+  // A non-passive touchmove makes the browser wait for this page before every native
+  // scroll step; only full-screen apps need it (to turn the swipe into wheel ticks),
+  // so it is attached only while one is shown.
+  const onDragMove = (e) => {
     if (!drag || e.touches.length !== 1) return;
     const t = e.touches[0], now = performance.now();
     const dy = t.clientY - drag.y;
@@ -793,7 +824,14 @@
     drag.v = 0.7 * drag.v + 0.3 * (dy / Math.max(1, now - drag.t));
     drag.y = t.clientY; drag.t = now;
     addTravel(dy);
-  }, { passive: false });
+  };
+  let dragMoveOn = false;
+  function setAppTouch(on) {
+    if (on === dragMoveOn) return;
+    dragMoveOn = on;
+    if (on) term.addEventListener('touchmove', onDragMove, { passive: false });
+    else term.removeEventListener('touchmove', onDragMove, { passive: false });
+  }
   term.addEventListener('touchend', () => {
     if (!drag?.app || Math.abs(drag.v) < 0.25) { drag = null; return; }
     // flick: keep scrolling and slow down
@@ -823,11 +861,10 @@
   term.addEventListener('touchstart', (e) => { if (e.touches.length === 2) pinch = { d: dist(e.touches), f: font }; }, { passive: true });
   term.addEventListener('touchmove', (e) => {
     if (!pinch || e.touches.length !== 2) return;
-    e.preventDefault();
     const want = pinch.f * dist(e.touches) / pinch.d;
     const snap = FONTS.reduce((a, b) => (Math.abs(b - want) < Math.abs(a - want) ? b : a));
     if (snap !== font) { font = snap; if (mode === 'fit') setMode('pan'); document.documentElement.style.setProperty('--font', `${font}px`); }
-  }, { passive: false });
+  }, { passive: true });
   term.addEventListener('touchend', (e) => { if (pinch && e.touches.length < 2) { pinch = null; setFont(font); toast(`Text ${font}px`, 900); } });
 
   // ----- quick replies for the prompt on screen -----
@@ -866,6 +903,7 @@
           const resized = m.w !== pane.w;
           pane = { w: m.w || 0, h: m.h || 0, alt: !!m.alt, mouse: !!m.mouse };
           term.classList.toggle('appscroll', appScroll());
+          setAppTouch(appScroll());
           if (resized && mode === 'fit') layout();
           renderChoices(m.choices);
           renderPane(m);

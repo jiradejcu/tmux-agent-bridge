@@ -287,6 +287,7 @@ async function notify(title, body, target) {
 // are polled fast; the rest slowly.
 const clients = new Set(); // every connected phone/browser
 
+const FAST_POLL_MS = Number(process.env.FAST_POLL_MS || 40), FAST_FOR_MS = 1500;
 class Watcher {
   constructor(target) {
     this.target = target;
@@ -299,8 +300,20 @@ class Watcher {
   }
   async loop() {
     if (this.dead) return;
+    this.running = true;
     await this.tick().catch(() => {});
-    if (!this.dead) this.timer = setTimeout(() => this.loop(), this.subs.size ? cfg.pollMs : cfg.bgPollMs);
+    this.running = false;
+    if (this.dead) return;
+    const fast = this.subs.size && Date.now() < (this.fastUntil || 0);
+    this.timer = setTimeout(() => this.loop(), fast ? FAST_POLL_MS : this.subs.size ? cfg.pollMs : cfg.bgPollMs);
+  }
+  // input just went in (a swipe, a key, a message): show the app's reaction right away,
+  // capturing every FAST_POLL_MS for a moment instead of waiting for the next poll
+  kick() {
+    this.fastUntil = Date.now() + FAST_FOR_MS;
+    if (this.running || this.dead) return; // the running tick reschedules itself fast
+    clearTimeout(this.timer);
+    this.timer = setTimeout(() => this.loop(), 10);
   }
   stop() {
     this.dead = true;
@@ -676,15 +689,19 @@ function handleClient(ws) {
         case 'overview': await syncTargets(); reply(overview()); break;
         case 'send':
           if (!current) throw new Error('open an agent first');
+          current.kick();
           await sendText(current.target, String(m.text ?? ''), m.enter !== false);
+          current.kick();
           break;
         case 'key':
           if (!current) throw new Error('open an agent first');
           for (const k of [].concat(m.keys || m.key)) await sendKey(current.target, k);
+          current.kick();
           break;
         case 'wheel': // { up: bool, n: ticks, x, y: 1-based cell }
           if (!current) throw new Error('open an agent first');
           await sendWheel(current.target, current.cap, !!m.up, m.n, m.x, m.y);
+          current.kick();
           break;
         case 'resize': // { cols, rows } while viewing, or { cols: 0 } to give the window its size back
           if (!current) throw new Error('open an agent first');
