@@ -166,9 +166,9 @@
       clearTimeout(this.timer);
       this.ws?.close();
     }
-    send(msg) {
+    send(msg, quiet = false) {
       if (this.ws?.readyState !== 1 || this.state !== 'online') {
-        toast(`${this.label} is offline`);
+        if (!quiet) toast(`${this.label} is offline`);
         return false;
       }
       if (!this.isRelay) { this.ws.send(JSON.stringify(msg)); return true; }
@@ -188,7 +188,17 @@
         case 'hello':
           this.hostname = msg.name;
           this.agentCmd = msg.agentCmd;
+          sharePush(this); // every (re)connect: new machines and refreshed subscriptions get it too
           break;
+        case 'push-ok':
+          break;
+        case 'push-test': {
+          const bad = msg.results.filter((r) => r.error);
+          toast(!msg.results.length ? `${this.label}: no phone subscribed yet`
+            : bad.length ? `${this.label}: push failed (${bad.map((r) => `${r.host} ${r.status}`).join(', ')})`
+            : `${this.label}: test sent to ${msg.results.length} device(s)`, 5000);
+          break;
+        }
         case 'overview': {
           const before = new Map(this.targets.map((t) => [t.id, t.status]));
           this.targets = msg.targets;
@@ -211,13 +221,57 @@
     for (const [id, c] of conns) if (!machines.find((m) => m.id === id)) { c.close(); conns.delete(id); }
   }
 
-  // ---------- notifications while the app is open/backgrounded ----------
-  // (for when the app is fully closed, set NTFY_URL on the machines)
+  // ---------- notifications ----------
+  // Web Push (app closed too): this phone makes one VAPID key pair + push subscription
+  // and gives both to each machine over the encrypted channel; each machine then
+  // pushes to the phone's push service directly, encrypted to this phone.
+  const pushSupported = 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+  async function vapid() {
+    let v = store.get('vapid', null);
+    if (!v) {
+      const kp = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign']);
+      const { kty, crv, d, x, y } = await crypto.subtle.exportKey('jwk', kp.privateKey);
+      v = { kty, crv, d, x, y };
+      store.set('vapid', v);
+    }
+    const pub = new Uint8Array(65);
+    pub[0] = 4;
+    pub.set(E2E.b64u.dec(v.x), 1);
+    pub.set(E2E.b64u.dec(v.y), 33);
+    return { jwk: v, pub };
+  }
+  async function pushSubscription(create) {
+    const reg = await navigator.serviceWorker.ready;
+    const { pub } = await vapid();
+    let sub = await reg.pushManager.getSubscription();
+    const key = sub?.options?.applicationServerKey;
+    if (sub && key && E2E.b64u.enc(new Uint8Array(key)) !== E2E.b64u.enc(pub)) { await sub.unsubscribe(); sub = null; }
+    if (!sub && create) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: pub });
+    return sub;
+  }
+  async function sharePush(conn) {
+    if (!pushSupported || !store.get('push', false) || Notification.permission !== 'granted') return;
+    try {
+      const sub = await pushSubscription(true);
+      const { jwk } = await vapid();
+      conn.send({ type: 'push-sub', sub: sub.toJSON(), vapid: jwk, sender: location.origin, mid: conn.m.id }, true);
+    } catch (e) {
+      console.warn('push', e);
+    }
+  }
+  async function unsharePush(conn) {
+    if (!pushSupported || !store.get('push', false)) return;
+    const sub = await pushSubscription(false).catch(() => null);
+    if (sub) conn.send({ type: 'push-unsub', endpoint: sub.endpoint }, true);
+  }
+
+  // while the app is open/backgrounded (and the fallback without Web Push)
   async function alertWaiting(conn, t) {
     updateBadge();
     const looking = !document.hidden && view.conn === conn && view.target === t.id;
     if (looking) return;
     if (!document.hidden) toast(`${conn.label} · ${t.name}: needs you`, 4000);
+    if (store.get('push', false)) return; // the machine pushes it; don't show it twice
     if (store.get('notify', false) && 'Notification' in window && Notification.permission === 'granted') {
       const reg = await navigator.serviceWorker?.getRegistration();
       const opts = { body: t.last || 'waiting for input', tag: `${conn.m.id}|${t.id}`, renotify: true, data: { m: conn.m.id, t: t.id } };
@@ -340,6 +394,8 @@
   dlg.addEventListener('close', () => {
     const v = dlg.returnValue;
     if (v === 'delete' && editing && confirm(`Remove ${editing.name || editing.url}?`)) {
+      const c = conns.get(editing.id);
+      if (c) unsharePush(c); // stop this machine pushing to this phone
       machines = machines.filter((x) => x !== editing);
     } else if (v === 'save') {
       let info;
@@ -377,10 +433,25 @@
     const act = e.target.dataset.act;
     if (act === 'refresh') for (const c of conns.values()) c.reconnectNow();
     if (act === 'notify') {
-      if (!('Notification' in window)) { toast('Notifications need the app installed to the home screen (iOS) or a supporting browser'); return; }
+      if (!('Notification' in window)) { toast('Notifications need the app installed to the home screen (iOS 16.4+) or a supporting browser', 6000); return; }
       const p = await Notification.requestPermission();
       store.set('notify', p === 'granted');
-      toast(p === 'granted' ? 'Notifications on (while the app is running). Use ntfy for when it is closed.' : 'Notifications blocked', 5000);
+      if (p !== 'granted') { toast('Notifications blocked', 5000); return; }
+      if (!pushSupported) { toast('Notifications on while the app is running (no Web Push here; use ntfy for when it is closed)', 6000); return; }
+      try {
+        await pushSubscription(true);
+        store.set('push', true);
+        for (const c of conns.values()) if (c.state === 'online') sharePush(c);
+        toast('Notifications on, also when the app is closed', 5000);
+      } catch (err) {
+        toast(`Push subscription failed: ${err.message}`, 6000);
+      }
+    }
+    if (act === 'testpush') {
+      const online = [...conns.values()].filter((c) => c.state === 'online');
+      if (!store.get('push', false)) toast('Enable notifications first');
+      else if (!online.length) toast('No machine online');
+      else for (const c of online) c.send({ type: 'push-test' });
     }
   };
 

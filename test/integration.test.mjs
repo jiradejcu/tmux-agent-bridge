@@ -1,0 +1,217 @@
+// Whole system on one box: a local relay (wrangler dev), two bridges on isolated tmux
+// servers, a scripted phone (test/phone.mjs) and the real PWA in headless Chrome at
+// phone size. A fake agent asks "Do you want to proceed? (y/n)" so it's deterministic.
+//
+//   npm test                      (wrangler needs Node 22.19+: PATH=~/.local/node22/bin:$PATH npm test)
+//
+// Skips (doesn't fail) when tmux, relay/node_modules or a runnable wrangler is missing;
+// the UI part skips without Chrome (CHROME_BIN or google-chrome/chromium on PATH).
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn, execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import WebSocket from 'ws';
+import { Phone } from './phone.mjs';
+
+const ROOT = path.resolve(new URL('..', import.meta.url).pathname);
+const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'tab-it-'));
+const RELAY_KEY = crypto.randomBytes(12).toString('base64url');
+const secretA = crypto.randomBytes(32).toString('base64url');
+const secretB = crypto.randomBytes(32).toString('base64url');
+const sockA = `tab-it-${process.pid}-a`, sockB = `tab-it-${process.pid}-b`;
+const TOKEN = crypto.randomBytes(12).toString('base64url');
+const procs = [];
+let relay, httpA, bridgeB, skip = false;
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const freePort = () => new Promise((res) => { const s = net.createServer().listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => res(p)); }); });
+const has = (cmd) => { try { execFileSync('sh', ['-c', `command -v ${cmd}`]); return true; } catch { return false; } };
+const tmux = (sock, ...args) => execFileSync('tmux', ['-L', sock, ...args]).toString();
+async function until(fn, ms = 20000, what = 'condition') {
+  const end = Date.now() + ms;
+  for (;;) {
+    const v = await Promise.resolve().then(fn).catch((e) => { if (e.message === 'exited') throw e; return null; });
+    if (v) return v;
+    if (Date.now() > end) throw new Error(`timeout: ${what}`);
+    await sleep(150);
+  }
+}
+const typeLine = (sock, line) => { tmux(sock, 'send-keys', '-t', 'agent:0', '-l', line); tmux(sock, 'send-keys', '-t', 'agent:0', 'Enter'); };
+const FAKE_PROMPT = `bash -c 'read -p "Do you want to proceed? (y/n) " a; echo "answer=$a"'`;
+
+function startBridge(name, sock, secret, extra = {}) {
+  const p = spawn(process.execPath, ['server.js'], {
+    cwd: ROOT,
+    env: {
+      ...process.env, TMUX_SOCKET: sock, TMUX_SESSION: 'agent', MACHINE_NAME: name,
+      RELAY_URL: relay, RELAY_KEY, PAIR_SECRET: secret, LOCAL_HTTP: '0',
+      IDLE_MS: '700', PROMPT_MS: '300', POLL_MS: '150', BG_POLL_MS: '250',
+      CHROME_URL: 'http://127.0.0.1:1', PUSH_FILE: path.join(TMP, `${name}-push.json`), NTFY_URL: '',
+      ...extra,
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  p.log = '';
+  p.stdout.on('data', (d) => (p.log += d));
+  p.stderr.on('data', (d) => (p.log += d));
+  procs.push(p);
+  return p;
+}
+const phone = (secret, key = RELAY_KEY) => Phone.connect({ relay, secret, key });
+const ov = (m, id = 'agent:0') => m.type === 'overview' && m.targets.find((t) => t.id === id);
+
+before(async () => {
+  if (!has('tmux') || !fs.existsSync(path.join(ROOT, 'relay/node_modules/.bin/wrangler'))) { skip = 'needs tmux and `cd relay && npm ci`'; return; }
+  const port = await freePort();
+  relay = `http://127.0.0.1:${port}`;
+  const w = spawn(path.join(ROOT, 'relay/node_modules/.bin/wrangler'),
+    ['dev', '--ip', '127.0.0.1', '--port', String(port), '--inspector-port', String(await freePort()),
+      '--var', `RELAY_KEY:${RELAY_KEY}`, '--persist-to', path.join(TMP, 'wrangler')],
+    { cwd: path.join(ROOT, 'relay'), env: { ...process.env, WRANGLER_HIDE_BANNER: 'true', WRANGLER_SEND_METRICS: 'false', CI: '1' }, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+  w.log = '';
+  w.stdout.on('data', (d) => (w.log += d));
+  w.stderr.on('data', (d) => (w.log += d));
+  w.isGroup = true;
+  procs.push(w);
+  try {
+    await until(async () => {
+      if (w.exitCode !== null) throw new Error('exited');
+      return (await fetch(`${relay}/health`).then((r) => r.text()).catch(() => '')) === 'ok';
+    }, 60000, 'wrangler dev');
+  } catch {
+    skip = `wrangler dev did not start (Node 22.19+ needed): ${w.log.trim().split('\n').slice(-2).join(' ')}`;
+    return;
+  }
+  httpA = await freePort();
+  startBridge('alpha', sockA, secretA, { LOCAL_HTTP: '1', HOST: '127.0.0.1', PORT: String(httpA), TOKEN });
+  bridgeB = startBridge('beta', sockB, secretB);
+  try {
+    await until(async () => procs.filter((p) => /\[relay\] connected/.test(p.log)).length === 2, 45000, 'bridges connected');
+  } catch (e) {
+    throw new Error(`${e.message}\n${procs.map((p) => p.log.slice(-600)).join('\n----\n')}`);
+  }
+  // wait for each shell prompt so typed commands aren't lost
+  await until(async () => /[$#%]\s*$/.test(tmux(sockA, 'capture-pane', '-p', '-t', 'agent:0').trim()), 10000, 'shell A');
+  await until(async () => /[$#%]\s*$/.test(tmux(sockB, 'capture-pane', '-p', '-t', 'agent:0').trim()), 10000, 'shell B');
+});
+
+after(async () => {
+  for (const p of procs) { try { p.isGroup ? process.kill(-p.pid, 'SIGTERM') : p.kill(); } catch {} }
+  for (const s of [sockA, sockB]) { try { tmux(s, 'kill-server'); } catch {} }
+  fs.rmSync(TMP, { recursive: true, force: true });
+});
+
+const t = (name, fn, opts = {}) => test(name, opts, async (ctx) => { if (skip) return ctx.skip(skip); await fn(ctx); });
+
+t('relay serves the PWA and refuses a wrong relay key', async () => {
+  assert.match(await (await fetch(`${relay}/`)).text(), /<script src="app.js">/);
+  await assert.rejects(phone(secretA, 'wrong'), /401/);
+});
+
+t('phone sees machine and its window', async () => {
+  const p = await phone(secretA);
+  assert.equal((await p.next((m) => m.type === 'hello')).name, 'alpha');
+  assert.ok(ov(await p.next((m) => ov(m))));
+  p.close();
+});
+
+t('needs you → answer from the phone → idle', async () => {
+  const p = await phone(secretA);
+  await p.next((m) => ov(m));
+  typeLine(sockA, FAKE_PROMPT);
+  const w = await p.next((m) => ov(m)?.status === 'waiting', 15000);
+  assert.equal(ov(w).last, 'Do you want to proceed?');
+  await p.send({ type: 'subscribe', target: 'agent:0' });
+  await p.send({ type: 'key', key: 'y' });
+  await p.send({ type: 'key', key: 'Enter' });
+  await p.next((m) => m.type === 'pane' && /answer=y/.test(m.text), 10000);
+  await p.next((m) => ov(m)?.status === 'idle', 10000);
+  p.close();
+});
+
+t('chat to a second machine', async () => {
+  const p = await phone(secretB);
+  assert.equal((await p.next((m) => m.type === 'hello')).name, 'beta');
+  await p.send({ type: 'subscribe', target: 'agent:0' });
+  await p.send({ type: 'send', text: 'echo hello-$((6*7))' });
+  await p.next((m) => m.type === 'pane' && /hello-42/.test(m.text), 10000);
+  p.close();
+});
+
+t('relay-side attacker: cannot read, inject or replay', async () => {
+  const p = await phone(secretA);
+  await p.next((m) => m.type === 'hello');
+  await p.send({ type: 'subscribe', target: 'agent:0' });
+  // the relay knows the room id; an attacker joins it without the secret
+  const spy = new WebSocket(`${relay.replace('http', 'ws')}/ws/client?room=${p.room}&key=${RELAY_KEY}`);
+  const seen = [];
+  spy.on('message', (d, bin) => bin && seen.push(d));
+  await new Promise((r) => spy.once('open', r));
+
+  const marker = `once-${Date.now()}`;
+  const ct = await p.send({ type: 'send', text: `echo ${marker}` });
+  await p.next((m) => m.type === 'pane' && m.text.includes(`\n${marker}`), 10000);
+  spy.send(ct); // replay
+  spy.send(crypto.randomBytes(80)); // garbage
+  await sleep(1500);
+  const pane = tmux(sockA, 'capture-pane', '-p', '-J', '-t', 'agent:0', '-S', '-200');
+  assert.equal(pane.split(`\n${marker}`).length - 1, 1, 'command ran exactly once');
+  assert.ok(seen.length > 0, 'attacker got ciphertext addressed to it');
+  const { key: wrongKey } = await globalThis.E2E.derive(crypto.randomBytes(32).toString('base64url'));
+  for (const d of seen) await assert.rejects(globalThis.E2E.open(wrongKey, 'a2c', d));
+  spy.close(); p.close();
+});
+
+t('machine offline and back', async () => {
+  const p = await phone(secretB);
+  await p.next((m) => m.type === 'hello');
+  bridgeB.kill();
+  await p.next((m) => m.type === '_agent' && m.online === false, 10000);
+  bridgeB = startBridge('beta', sockB, secretB);
+  await p.next((m) => m.type === '_agent' && m.online === true, 15000);
+  assert.equal((await p.next((m) => m.type === 'hello', 10000)).name, 'beta');
+  p.close();
+});
+
+t('direct mode (no relay) needs the token', async () => {
+  const bad = new WebSocket(`ws://127.0.0.1:${httpA}/ws?token=nope`);
+  await new Promise((res) => bad.once('unexpected-response', (_q, r) => { assert.equal(r.statusCode, 401); res(); }));
+  const ws = new WebSocket(`ws://127.0.0.1:${httpA}/ws?token=${TOKEN}`);
+  const hello = await new Promise((res) => ws.on('message', (d) => { const m = JSON.parse(d); if (m.type === 'hello') res(m); }));
+  assert.equal(hello.name, 'alpha');
+  ws.close();
+});
+
+const which = (cmd) => { try { return execFileSync('sh', ['-c', `command -v ${cmd}`]).toString().trim(); } catch { return ''; } };
+const chromeBin = process.env.CHROME_BIN || ['google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser'].map(which).find(Boolean);
+t('PWA at phone size: pair link → Needs you inbox → answer with a key button', async () => {
+  const puppeteer = (await import('puppeteer-core')).default;
+  const browser = await puppeteer.launch({ executablePath: chromeBin, headless: true, args: ['--no-sandbox'], userDataDir: path.join(TMP, 'chrome') });
+  try {
+    const page = await browser.newPage();
+    await page.emulate({ viewport: { width: 390, height: 844, isMobile: true, hasTouch: true, deviceScaleFactor: 2 }, userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Mobile/15E148' });
+    await page.goto(`${relay}/#pair=${secretA}&k=${RELAY_KEY}`);
+    await page.waitForFunction(() => document.querySelector('#homeList')?.textContent.includes('alpha'), { timeout: 15000 });
+    typeLine(sockA, FAKE_PROMPT);
+    await page.waitForFunction(() => {
+      const t = document.querySelector('#homeList .section-title');
+      return t?.textContent === 'Needs you' && document.querySelector('#homeList .agent .pill.waiting');
+    }, { timeout: 15000 });
+    assert.match(await page.$eval('#homeList .agent', (e) => e.textContent), /Do you want to proceed\?/);
+    await page.tap('#homeList .agent');
+    await page.waitForFunction(() => document.querySelector('#term')?.textContent.includes('Do you want to proceed?'), { timeout: 10000 });
+    await page.tap('[data-k="n"]');
+    await page.tap('[data-k="Enter"]');
+    await page.waitForFunction(() => document.querySelector('#term')?.textContent.includes('answer=n'), { timeout: 10000 });
+    // the chat box sends text + Enter
+    await page.type('#msg', 'echo typed-$((2+3))');
+    await page.tap('#sendBtn');
+    await page.waitForFunction(() => document.querySelector('#term')?.textContent.includes('typed-5'), { timeout: 10000 });
+  } finally {
+    await browser.close();
+  }
+}, { skip: chromeBin ? false : 'no Chrome/Chromium' });

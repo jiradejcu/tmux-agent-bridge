@@ -21,7 +21,8 @@ and watch/drive each machine's Chrome. No VPN, no open ports.
 - **tmux is the only interface to the agent.** The bridge never talks to the agent directly, so you can
   `tmux attach -t agent` from a laptop at the same time and everything stays in sync.
 - **Chrome as a live screencast** (DevTools protocol). Tap to click, drag to scroll, type, switch tabs, enter URLs.
-- **"Needs you" detection + push**: when output stops and ends in a prompt (`(y/n)`, `Do you want…`, `❯ 1.` menus…),
+- **"Needs you" detection + push**: Claude Code / Codex dialogs (`… esc to cancel`, `❯ 1.` / `› 1.` menus) within ~2 s,
+  other prompts (`(y/n)`, `(Y)es/(N)o`, `Do you want…`) once output stops. Tuned on real screens in `test/fixtures/`.
   the agent turns yellow; optional push via [ntfy](https://ntfy.sh) even when the app is closed.
 - No build step. Bridge: Node + `ws` + `puppeteer-core`. Relay: one Worker + Durable Object.
 
@@ -29,13 +30,15 @@ and watch/drive each machine's Chrome. No VPN, no open ports.
 
 ### 1. Deploy the relay (once)
 
-Needs a Cloudflare account. Durable Objects with SQLite storage are available on the Workers Free plan; check the current limits for your plan.
+Needs a Cloudflare account and **Node.js 22.19+** for wrangler (the bridge itself runs on Node 18+). Durable Objects with SQLite storage are available on the Workers Free plan; check the current limits for your plan.
 
 ```bash
 git clone https://github.com/jiradejcu/tmux-agent-bridge && cd tmux-agent-bridge/relay
 npm install
-npx wrangler login
+npx wrangler login                  # on a box without a browser: export CLOUDFLARE_API_TOKEN=… instead
+                                    # (dashboard → My Profile → API Tokens → "Edit Cloudflare Workers" template)
 npx wrangler deploy                 # prints https://agents-relay.<you>.workers.dev
+                                    # (a brand-new workers.dev subdomain can take a few minutes to get its TLS certificate)
 npx wrangler secret put RELAY_KEY   # optional but recommended: only you can use your relay
 ```
 
@@ -94,11 +97,17 @@ with a CDP or browser URL). You then watch it browse live on your phone and can 
 
 ## Notifications
 
-- **App open or in the background**: ⋯ → **Enable notifications** on the home screen. You get a system notification and an
-  app-icon badge whenever any agent on any machine starts waiting; tapping it opens that agent.
-  On iPhone this needs the app installed to the Home Screen (iOS 16.4+).
-- **App fully closed**: set `NTFY_URL` on each machine (they can share one long random topic) and install the ntfy app.
-  Note: ntfy messages include the last lines of the pane and are *not* end-to-end encrypted unless you self-host ntfy.
+⋯ → **Enable notifications** on the home screen, then ⋯ → **Send test notification** to check every machine.
+On iPhone this needs the app installed to the Home Screen (iOS 16.4+).
+
+- **Web Push (app closed too)**: the phone creates its own VAPID key pair and push subscription and gives both to each
+  machine over the encrypted channel (also to machines paired later, on their next connect). When an agent starts waiting,
+  that machine encrypts the notification to the phone (RFC 8291) and posts it straight to the phone's push service
+  (Apple / Google / Mozilla). The relay isn't involved; the push service sees only ciphertext.
+  Subscriptions live in `~/.config/tmux-agent-bridge/push.json` on each machine; removing a machine in the app unsubscribes it.
+- **Without Web Push** (browser lacks it): a system notification and app-icon badge while the app is open or in the background.
+- **ntfy** (optional, any device): set `NTFY_URL` and install the ntfy app.
+  Note: ntfy messages include the agent's question or last line and are *not* end-to-end encrypted unless you self-host ntfy.
 
 ## Security model
 
@@ -133,9 +142,11 @@ is reachable from the paired phone.
 | `CHROME_URL` | `http://127.0.0.1:9222` | |
 | `CHROME_HEADLESS` | `auto` | `auto` = headless when there's no display |
 | `CHROME_WINDOW_SIZE` | `1280,900` | try `412,900` for a phone-shaped page |
-| `NTFY_URL` | – | push when an agent needs you |
+| `NTFY_URL` | – | also push via ntfy when an agent needs you |
+| `PUSH_FILE` | `~/.config/tmux-agent-bridge/push.json` | Web Push subscriptions of paired phones |
 | `NOTIFY_IDLE` | `0` | `1` = also notify when output just stops |
 | `IDLE_MS` | `6000` | quiet time before "idle"/"needs you" |
+| `PROMPT_MS` | `1500` | how long a dialog footer (`esc to cancel`, `Press enter to confirm`…) must stay up to count as "needs you" |
 | `POLL_MS` / `BG_POLL_MS` | `700` / `2000` | pane polling for viewed / other windows |
 | `WAIT_REGEX` | built-in | what counts as "needs you" in the last lines |
 | `SHELL_PROMPT_REGEX` | `[$#%]\s*$` | last line looks like a shell prompt → idle, not "needs you" |
@@ -174,6 +185,23 @@ Local relay for development: `cd relay && npx wrangler dev`, then use `RELAY_URL
 - **Relay**: one Durable Object per room with hibernating WebSockets. Phone → relay: ciphertext. Relay → machine: `[id][ciphertext]`
   so the bridge can answer each phone separately. The bridge turns each phone into a virtual socket, so the same code handles
   local, direct and relayed connections. Shared crypto lives in `public/e2e.js` (WebCrypto, runs in the browser and in Node).
+
+## Tests
+
+```bash
+npm install && (cd relay && npm ci)
+npm test          # wrangler needs Node 22.19+, e.g. PATH=~/.local/node22/bin:$PATH npm test
+```
+
+- `test/status.test.mjs`: "needs you" detection and the home-screen summary line, against real Claude Code and Codex
+  screens in `test/fixtures/` (add one: `tmux capture-pane -p -J -t <target> -S -400 > test/fixtures/<name>.txt`).
+- `test/e2e.test.mjs`, `test/webpush.test.mjs`: crypto, including the RFC 8291 test vector.
+- `test/integration.test.mjs`: local relay (`wrangler dev`) + two bridges on isolated tmux servers + a fake agent:
+  needs-you → answer, chat, relay-side eavesdrop/inject/replay, machine offline/back, direct mode, and the real PWA in
+  headless Chrome at phone size. Skips without tmux, wrangler or Chrome.
+- Live checks against your own deployment (not part of `npm test`):
+  `node test/phone.mjs` (reads the local config and lists what the phone would see),
+  `test/live-claude.mjs` (real Claude Code prompt answered through the relay), `test/live-push.mjs` (real Web Push via Chrome).
 
 ## License
 

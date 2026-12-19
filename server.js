@@ -13,6 +13,8 @@ import { fileURLToPath } from 'node:url';
 import { EventEmitter } from 'node:events';
 import WebSocket, { WebSocketServer } from 'ws';
 import puppeteer from 'puppeteer-core';
+import { classify, strongPrompt, summary, activity, makeConfig } from './status.js';
+import { PushStore } from './webpush.js';
 
 const run = promisify(execFile);
 if (!globalThis.crypto?.subtle) globalThis.crypto = crypto.webcrypto; // Node 18
@@ -30,18 +32,15 @@ const cfg = {
   pollMs: Number(process.env.POLL_MS || 700),
   bgPollMs: Number(process.env.BG_POLL_MS || 2000),
   idleMs: Number(process.env.IDLE_MS || 6000),
+  promptMs: Number(process.env.PROMPT_MS || 1500), // quiet time when the screen is an unmistakable prompt
   historyLines: Number(process.env.HISTORY_LINES || 400),
   ntfyUrl: process.env.NTFY_URL || '', // e.g. https://ntfy.sh/my-secret-topic
+  pushFile: process.env.PUSH_FILE || path.join(process.env.HOME || '.', '.config/tmux-agent-bridge/push.json'),
   notifyIdle: process.env.NOTIFY_IDLE === '1',
   jpegQuality: Number(process.env.JPEG_QUALITY || 60),
   maxWidth: Number(process.env.SCREENCAST_MAX_WIDTH || 900),
   maxHeight: Number(process.env.SCREENCAST_MAX_HEIGHT || 1600),
-  waitRegex: new RegExp(
-    process.env.WAIT_REGEX ||
-      String.raw`\(y/n\)|\[y/N\]|\[Y/n\]|Do you want|proceed\?|Continue\?|Allow |Press Enter|❯\s*1\.|Esc to cancel|waiting for (your )?input`,
-    'i'
-  ),
-  shellPrompt: new RegExp(process.env.SHELL_PROMPT_REGEX || String.raw`[$#%]\s*$`),
+  detect: makeConfig({ waitRegex: process.env.WAIT_REGEX, shellRegex: process.env.SHELL_PROMPT_REGEX }),
   // cloud relay (no Tailscale): the bridge dials out, everything is end-to-end encrypted
   relayUrl: process.env.RELAY_URL || '',
   relayKey: process.env.RELAY_KEY || '',
@@ -112,7 +111,14 @@ async function sendKey(target, key) {
 }
 
 // ---------- notifications ----------
-async function notify(title, body) {
+// Web Push to every phone that turned notifications on (end-to-end encrypted to the
+// phone), plus ntfy if configured.
+const push = new PushStore(cfg.pushFile);
+async function notify(title, body, target) {
+  if (push.subs.length) {
+    const res = await push.sendAll({ title, body, t: target });
+    for (const r of res) if (r.error) console.warn('[push]', new URL(r.endpoint).host, r.status, r.error);
+  }
   if (!cfg.ntfyUrl) return;
   try {
     await fetch(cfg.ntfyUrl, { method: 'POST', headers: { Title: title, Tags: 'robot' }, body });
@@ -126,7 +132,6 @@ async function notify(title, body) {
 // all agents and notifications fire for any of them. Windows someone is looking at
 // are polled fast; the rest slowly.
 const clients = new Set(); // every connected phone/browser
-const lastLine = (text) => (text.split('\n').filter((l) => l.trim()).pop() || '').trim().slice(0, 160);
 
 class Watcher {
   constructor(target) {
@@ -156,23 +161,25 @@ class Watcher {
       return;
     }
     const now = Date.now();
+    const first = this.status === 'unknown';
     if (text !== this.text) {
-      const first = this.status === 'unknown';
       this.text = text;
-      this.lastChange = now;
       this.broadcast({ type: 'pane', target: this.target, text });
+      overviewSoon();
+    }
+    // "activity" ignores blinking glyphs (Claude Code blinks ● on a tool call waiting for permission)
+    const act = activity(text);
+    if (act !== this.act) {
+      this.act = act;
+      this.lastChange = now;
       // the very first capture isn't "activity"
       if (!first) this.setStatus('working');
-      overviewSoon();
-      if (!first) return;
     }
-    if (now - this.lastChange >= cfg.idleMs || this.status === 'unknown') {
-      // only the last few non-blank lines: a prompt that already scrolled up is answered
-      const lines = text.split('\n').filter((l) => l.trim());
-      const tail = lines.slice(-6).join('\n');
-      // back at a shell prompt = the question was answered and the program exited
-      const atShell = cfg.shellPrompt.test(lines.at(-1) || '');
-      this.setStatus(!atShell && cfg.waitRegex.test(tail) ? 'waiting' : 'idle');
+    // a dialog footer that stays up for PROMPT_MS is an answer we're waiting for, quiet or not
+    if (strongPrompt(text)) this.promptSince ??= now;
+    else this.promptSince = null;
+    if (first || now - this.lastChange >= cfg.idleMs || now - (this.promptSince ?? Infinity) >= cfg.promptMs) {
+      this.setStatus(classify(text, cfg.detect));
     }
   }
   setStatus(s) {
@@ -182,8 +189,8 @@ class Watcher {
     this.broadcast({ type: 'status', target: this.target, status: s });
     overviewSoon(true);
     if (prev === 'working' && (s === 'waiting' || (s === 'idle' && cfg.notifyIdle))) {
-      const tail = this.text.split('\n').filter((l) => l.trim()).slice(-4).join('\n');
-      notify(`${cfg.name} ${this.target}: ${s === 'waiting' ? 'needs you' : 'idle'}`, tail || s);
+      const name = targetList.find((t) => t.id === this.target)?.name || this.target;
+      notify(`${cfg.name} · ${name} ${s === 'waiting' ? 'needs you' : 'is idle'}`, summary(this.text, s) || s, this.target);
     }
   }
   broadcast(msg) {
@@ -216,7 +223,7 @@ function overview() {
     name: cfg.name,
     targets: targetList.map((t) => {
       const w = watchers.get(t.id);
-      return { ...t, status: w?.status || 'unknown', last: w ? lastLine(w.text) : '' };
+      return { ...t, status: w?.status || 'unknown', last: w ? summary(w.text, w.status) : '' };
     }),
   };
 }
@@ -511,6 +518,18 @@ function handleClient(ws) {
           await tmux('kill-window', '-t', m.target);
           if (current?.target === m.target) unsubscribe();
           await syncTargets();
+          break;
+        }
+        case 'push-sub': // { sub: PushSubscription JSON, vapid: private JWK, sender: app origin, mid }
+          push.add(m);
+          reply({ type: 'push-ok', subs: push.subs.length });
+          break;
+        case 'push-unsub':
+          push.remove(String(m.endpoint || ''));
+          break;
+        case 'push-test': {
+          const res = await push.sendAll({ title: `${cfg.name}: test notification`, body: 'Notifications from this machine work.', t: '' });
+          reply({ type: 'push-test', results: res.map((r) => ({ host: new URL(r.endpoint).host, status: r.status, error: r.error })) });
           break;
         }
         case 'browser':

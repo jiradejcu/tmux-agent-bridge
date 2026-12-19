@@ -134,8 +134,8 @@ RemainAfterExit=yes
 ExecStart=$APP_DIR/bin/start-tmux.sh
 ExecStop=$TMUX_BIN kill-session -t \${TMUX_SESSION}
 EnvironmentFile=$CONF
-# never kill the agent when this unit is restarted by mistake
-KillMode=none
+# stop only the (already exited) start script, never the tmux server holding the agent
+KillMode=process
 
 [Install]
 WantedBy=default.target

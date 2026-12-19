@@ -1,0 +1,40 @@
+
+  ⎿  /plan to preview         
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+   Ready to code?                                           
+   Here is Claude's plan:     
+
+  ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌  
+   Plan: add hello.py                                                                                                   
+
+   Context                    
+
+   The user chose Python for a hello world script. It goes in hello.py in the working directory and prints hello.       
+
+   Steps                                                                                                                
+
+   1. Create ~/proj/hello.py containing print("hello").                          
+   2. Verify: run python3 hello.py and confirm the output is hello.                                                     
+  ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌  
+
+
+
+
+
+
+
+
+
+
+
+
+
+  ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────  
+   Would you like to proceed? 
+
+   ❯ 1. Yes, and use auto mode                                                                                          
+     2. Yes, manually approve edits                         
+     3. Tell Claude what to change                                                                                      
+        shift+tab to approve with this feedback                                                                         
+
+   ctrl+g to edit in VS Code · …e-a-very-short-wobbly-fern-of-91fb3d0f-f71a-43d8-8a7a-2752bbd3b7c5.md · esc to cancel   

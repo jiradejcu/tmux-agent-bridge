@@ -1,0 +1,14 @@
+claude --permission-mode default                            
+me@box:~/proj$ claude --permission-mode default                       
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ Trust this folder?           
+
+ ~/proj              
+
+ Files here can run code without asking. Learn more: https://code.claude.com/docs/en/permissions                        
+
+ ❯ No, exit                   
+   Yes, I trust this folder   
+
+ enter to confirm · esc to cancel                           

@@ -1,6 +1,6 @@
 // Minimal service worker: makes the app installable, keeps the shell available
 // when a machine is briefly unreachable, and opens the right agent from a notification.
-const CACHE = 'agents-v2';
+const CACHE = 'agents-v3';
 const SHELL = ['./', 'index.html', 'app.js', 'e2e.js', 'style.css', 'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png'];
 
 self.addEventListener('install', (e) => {
@@ -30,12 +30,33 @@ self.addEventListener('fetch', (e) => {
   );
 });
 
+// Web Push from a machine (payload is end-to-end encrypted to this phone by the bridge)
+self.addEventListener('push', (e) => {
+  let d = {};
+  try { d = e.data?.json() || {}; } catch {}
+  e.waitUntil((async () => {
+    await self.registration.showNotification(d.title || 'An agent needs you', {
+      body: d.body || '',
+      tag: d.t ? `${d.m}|${d.t}` : 'test',
+      renotify: true,
+      icon: 'icon-192.png',
+      badge: 'icon-192.png',
+      data: { m: d.m, t: d.t },
+    });
+    const n = (await self.registration.getNotifications()).length;
+    await self.navigator.setAppBadge?.(n).catch(() => {});
+  })());
+});
+
 self.addEventListener('notificationclick', (e) => {
   e.notification.close();
   const d = e.notification.data || {};
   e.waitUntil((async () => {
     const wins = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
-    if (wins.length) {
+    if (!d.t) {
+      if (wins.length) await wins[0].focus();
+      else await self.clients.openWindow('./');
+    } else if (wins.length) {
       const w = wins[0];
       await w.focus();
       w.postMessage({ open: d });

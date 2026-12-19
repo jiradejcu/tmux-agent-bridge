@@ -1,0 +1,15 @@
+❯ deploy it
+
+● Done. Two things are left for you:
+
+  - Open the pairing link on your phone and click Allow when the browser asks
+    about notifications.
+  - Do you want me to also set up the second machine? Reply "yes" and I'll
+    proceed.
+
+✻ Cogitated for 5s · done 5:31 PM
+  ~88k uncached · /clear to start fresh ✔ Update installed · Restart to update
+──────────────────────────────────────────────────────────────────────────── Tm
+❯ use Chrome to log in
+────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ auto mode on (shift+tab to cycle)

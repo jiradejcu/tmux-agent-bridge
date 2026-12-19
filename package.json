@@ -5,7 +5,9 @@
   "type": "module",
   "main": "server.js",
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "test": "node --test test/*.test.mjs",
+    "test:live": "node test/phone.mjs"
   },
   "engines": {
     "node": ">=18"

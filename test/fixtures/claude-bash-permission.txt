@@ -1,0 +1,40 @@
+
+ ▐▛███▛█   Claude Code v2.1.353                             
+▝▜██████▀  Opus 5.5 · Claude Max                            
+ ▝▝   ▝▝   ~/proj    
+
+
+❯ Use the Bash tool to run exactly: ls -la                                                                              
+
+● Listing files in current directory                        
+  ⎿  $ ls -la                 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ Bash command                 
+ List files in current directory                            
+
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ ls -la                       
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+
+ Rule Bash from command line arguments says to ask.         
+ /permissions to update rules 
+
+ Do you want to proceed?                                                                                                
+ ❯ 1. Yes                                                                                                               
+   2. No                                                    
+
+ tab to amend · ctrl+x r to report unwanted prompt · esc to cancel                                                      

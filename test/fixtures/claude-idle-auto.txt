@@ -1,0 +1,40 @@
+
+ ▐▛███▛█   Claude Code v2.1.352                             
+▝▜██████▀  Opus 5.5 · Claude Max                            
+ ▝▝   ▝▝   ~/Workspace        
+
+  Updated: 35 features, 190 fixes, 75 other changes         
+  /changelog for details      
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+                                                                                ✔ Update installed · /restart to apply  
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ Try "refactor <filepath>"   
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ auto mode on (shift+tab to cycle)                      
