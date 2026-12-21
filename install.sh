@@ -230,11 +230,19 @@ KillMode=process
 WantedBy=default.target
 EOF
 
-if [ "$HEADFUL" = 1 ]; then CHROME_TARGET=graphical-session.target; else CHROME_TARGET=default.target; fi
+# Headful Chrome must wait for the desktop session. Headless Chrome must NOT be
+# ordered After=default.target: it is part of default.target, and tab-bridge
+# (also in default.target) is After=tab-chrome, so systemd sees a cycle and
+# drops tab-bridge at boot.
+if [ "$HEADFUL" = 1 ]; then
+  CHROME_TARGET=graphical-session.target; CHROME_AFTER="After=graphical-session.target"
+else
+  CHROME_TARGET=default.target; CHROME_AFTER=""
+fi
 cat > "$UNIT_DIR/tab-chrome.service" <<EOF
 [Unit]
 Description=Chrome with DevTools on localhost for tmux-agent-bridge
-After=$CHROME_TARGET
+$CHROME_AFTER
 
 [Service]
 ExecStart=$APP_DIR/bin/start-chrome.sh
