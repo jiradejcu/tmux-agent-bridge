@@ -121,12 +121,15 @@ const tmux = (...args) => run('tmux', [...tmuxSock, ...args], { maxBuffer: 16 * 
 // (C-x, M-x, M-Left …); never arbitrary strings, which tmux could read as commands
 const KEY_RE = /^(?:C-|M-){0,2}(?:[a-z0-9]|Enter|Escape|Tab|BTab|Space|BSpace|Up|Down|Left|Right|PageUp|PageDown|Home|End|DC)$/;
 
+// Returns the new session's first window ("agent:0") if it had to create the session, else null.
 async function ensureSession() {
   try {
     await tmux('has-session', '-t', cfg.session);
+    return null;
   } catch {
-    await tmux('new-session', '-d', '-s', cfg.session, '-x', '120', '-y', '40', '-c', process.env.AGENT_DIR || process.env.HOME || '/');
+    const { stdout } = await tmux('new-session', '-d', '-P', '-F', '#{session_name}:#{window_index}', '-s', cfg.session, '-x', '120', '-y', '40', '-c', process.env.AGENT_DIR || process.env.HOME || '/');
     console.log(`[tmux] created session "${cfg.session}"`);
+    return stdout.trim();
   }
 }
 
@@ -713,10 +716,15 @@ function handleClient(ws) {
           // no name: tmux names it after what runs there (the Claude session, see setupAutoRename)
           const name = cleanName(m.name);
           const dir = process.env.AGENT_DIR || process.env.HOME || '/';
-          // the session may have been closed since startup (last window exited): recreate it
-          await ensureSession();
-          const { stdout } = await tmux('new-window', '-P', '-F', '#{session_name}:#{window_index}', '-t', `${cfg.session}:`, ...(name ? ['-n', name] : []), '-c', dir);
-          const id = stdout.trim();
+          // the session may have been closed since startup (last window exited): recreate it,
+          // and then its own first window is the new window (else every tap made two)
+          let id = await ensureSession();
+          if (id) {
+            if (name) await tmux('rename-window', '-t', id, name);
+          } else {
+            const { stdout } = await tmux('new-window', '-P', '-F', '#{session_name}:#{window_index}', '-t', `${cfg.session}:`, ...(name ? ['-n', name] : []), '-c', dir);
+            id = stdout.trim();
+          }
           if (m.startAgent && process.env.AGENT_CMD) await sendText(id, process.env.AGENT_CMD, true);
           await syncTargets();
           await subscribe(id);

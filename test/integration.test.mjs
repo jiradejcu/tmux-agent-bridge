@@ -244,6 +244,8 @@ t('new window after the session was closed recreates it', async () => {
   tmux(sockB, 'kill-session', '-t', 'agent'); // last session: the tmux server exits too
   await p.send({ type: 'newwindow', name: 'fresh' });
   await until(async () => { try { return /fresh/.test(tmux(sockB, 'list-windows', '-t', 'agent', '-F', '#W')); } catch { return false; } }, 10000, 'window in recreated session');
+  await new Promise((r) => setTimeout(r, 500));
+  assert.equal(tmux(sockB, 'list-windows', '-t', 'agent', '-F', '#W').trim(), 'fresh', 'one tap = one window, not the session\'s own + a new one');
   p.close();
 });
 
