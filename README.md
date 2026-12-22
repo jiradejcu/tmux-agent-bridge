@@ -121,7 +121,7 @@ with a CDP or browser URL). You then watch it browse live on your phone and can 
 
 ## Notifications
 
-⋯ → **Enable notifications** on the home screen, then ⋯ → **Send test notification** to check every machine.
+⋯ → **Enable notifications** on the home screen. ⋯ → **Reorder machines** changes the order of the machine cards (saved on the phone).
 On iPhone this needs the app installed to the Home Screen (iOS 16.4+).
 
 - **Web Push (app closed too)**: the phone creates its own VAPID key pair and push subscription and gives both to each

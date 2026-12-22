@@ -192,13 +192,6 @@
           break;
         case 'push-ok':
           break;
-        case 'push-test': {
-          const bad = msg.results.filter((r) => r.error);
-          toast(!msg.results.length ? `${this.label}: no phone subscribed yet`
-            : bad.length ? `${this.label}: push failed (${bad.map((r) => `${r.host} ${r.status}`).join(', ')})`
-            : `${this.label}: test sent to ${msg.results.length} device(s)`, 5000);
-          break;
-        }
         case 'overview': {
           const before = new Map(this.targets.map((t) => [t.id, t.status]));
           this.targets = msg.targets;
@@ -300,6 +293,16 @@
     return row;
   }
 
+  // reorder mode (⋯ → Reorder machines): ↑/↓ on each machine card, Done to leave
+  let reordering = false;
+  function moveMachine(i, d) {
+    const j = i + d;
+    if (j < 0 || j >= machines.length) return;
+    [machines[i], machines[j]] = [machines[j], machines[i]];
+    saveMachines();
+    renderHome();
+  }
+
   let homeQueued = false;
   function renderHome() {
     if (homeQueued) return;
@@ -319,16 +322,30 @@
       // everything that needs you, across all machines, first
       const waiting = [];
       for (const c of conns.values()) for (const t of c.targets) if (t.status === 'waiting') waiting.push([c, t]);
-      if (waiting.length) {
+      if (machines.length < 2) reordering = false;
+      if (reordering) {
+        list.append(el('div', { className: 'reorderbar' },
+          el('span', { textContent: 'Reorder machines' }),
+          el('button', { className: 'primary', textContent: 'Done', onclick: () => { reordering = false; renderHome(); } })));
+      }
+      if (waiting.length && !reordering) {
         list.append(el('div', { className: 'section-title', textContent: 'Needs you' }));
         const card = el('div', { className: 'card urgent' });
         for (const [c, t] of waiting) card.append(agentRow(c, t, true));
         list.append(card);
         list.append(el('div', { className: 'section-title', textContent: 'Machines' }));
       }
-      for (const m of machines) {
+      machines.forEach((m, i) => {
         const c = conns.get(m.id);
-        if (!c) continue;
+        if (!c) return;
+        const buttons = reordering ? [
+          el('button', { textContent: '↑', title: 'Move up', disabled: i === 0, onclick: () => moveMachine(i, -1) }),
+          el('button', { textContent: '↓', title: 'Move down', disabled: i === machines.length - 1, onclick: () => moveMachine(i, 1) }),
+        ] : [
+          el('button', { textContent: '↻', title: 'Reconnect', onclick: () => c.reconnectNow() }),
+          el('button', { textContent: '＋', title: 'New window', onclick: () => newWindow(c) }),
+          el('button', { textContent: '✎', title: 'Edit', onclick: () => editMachine(m) }),
+        ];
         const head = el('div', { className: 'mhead' },
           el('span', { className: `dot ${c.state === 'online' ? 'online' : /offline/.test(c.state) ? 'offline' : 'connecting'}` }),
           el('span', { className: 'mname', textContent: c.label }),
@@ -337,15 +354,14 @@
             : c.state === 'machine-offline' ? 'machine offline (bridge not connected to relay)'
             : c.state === 'waiting-machine' ? 'connecting…'
             : c.where }),
-          el('button', { textContent: '↻', title: 'Reconnect', onclick: () => c.reconnectNow() }),
-          el('button', { textContent: '＋', title: 'New window', onclick: () => newWindow(c) }),
-          el('button', { textContent: '✎', title: 'Edit', onclick: () => editMachine(m) }));
+          ...buttons);
         const card = el('div', { className: 'card' }, head);
+        if (reordering) { list.append(card); return; }
         const ts = [...c.targets].sort((a, b) => (RANK[a.status] ?? 9) - (RANK[b.status] ?? 9));
         if (!ts.length) card.append(el('div', { className: 'empty', textContent: c.state === 'online' ? 'No tmux windows' : 'Not connected' }));
         for (const t of ts) card.append(agentRow(c, t, false));
         list.append(card);
-      }
+      });
       list.scrollTop = y;
     });
   }
@@ -448,11 +464,10 @@
         toast(`Push subscription failed: ${err.message}`, 6000);
       }
     }
-    if (act === 'testpush') {
-      const online = [...conns.values()].filter((c) => c.state === 'online');
-      if (!store.get('push', false)) toast('Enable notifications first');
-      else if (!online.length) toast('No machine online');
-      else for (const c of online) c.send({ type: 'push-test' });
+    if (act === 'reorder') {
+      if (machines.length < 2) { toast('Add another machine first'); return; }
+      reordering = true;
+      renderHome();
     }
   };
 

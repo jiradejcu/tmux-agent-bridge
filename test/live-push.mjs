@@ -39,11 +39,7 @@ await page.waitForFunction(() => document.querySelector('#toast')?.textContent.i
 const endpoint = await page.evaluate(async () => (await (await navigator.serviceWorker.ready).pushManager.getSubscription())?.endpoint);
 log(`subscribed: ${new URL(endpoint).host}`);
 
-await page.evaluate(() => document.querySelector('[data-act="testpush"]').click());
-await page.waitForFunction(() => /test sent|push failed|no phone/.test(document.querySelector('#toast')?.textContent), { timeout: 20000 });
-log(`test push: ${await page.$eval('#toast', (e) => e.textContent)}`);
-await sleep(3000);
-await page.evaluate(async () => { for (const n of await (await navigator.serviceWorker.ready).getNotifications()) n.close(); });
+await sleep(3000); // machine gets the subscription
 
 await page.close();
 log('app closed');

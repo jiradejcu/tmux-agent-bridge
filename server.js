@@ -750,11 +750,6 @@ function handleClient(ws) {
         case 'push-unsub':
           push.remove(String(m.endpoint || ''));
           break;
-        case 'push-test': {
-          const res = await push.sendAll({ title: `${cfg.name}: test notification`, body: 'Notifications from this machine work.', t: '' });
-          reply({ type: 'push-test', results: res.map((r) => ({ host: new URL(r.endpoint).host, status: r.status, error: r.error })) });
-          break;
-        }
         case 'browser':
           if (m.on) await chrome.addViewer(ws);
           else await chrome.removeViewer(ws);
