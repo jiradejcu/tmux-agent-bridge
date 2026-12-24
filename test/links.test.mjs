@@ -13,18 +13,16 @@ test('plain links, without the punctuation around them', () => {
   assert.deepEqual(urls('https:// and nothing', 100), []);
 });
 
-test('wrapped by tmux at the edge: joined, no doubt about it', () => {
+test('wrapped by tmux at the edge: joined', () => {
   const text = wrap(`$ curl ${U}`, 40).join('\n');
   const [l] = find(`${text}\nnext`, 40);
   assert.equal(l.url, U);
-  assert.equal(l.first, null);
   assert.equal(l.parts.map(([a, b]) => text.slice(a, b)).join(''), U);
 });
 
 test('wrapped by an app: indented, or in a box', () => {
   const [l] = find(`● Open\n${wrap(U, 36).map((r) => `  ${r}`).join('\n')}\n\n  Then go on`, 40);
   assert.equal(l.url, U);
-  assert.equal(l.first, U.slice(0, 36));
   const box = wrap(U, 36).map((r) => `│ ${r.padEnd(36)} │`).join('\n');
   assert.deepEqual(urls(`${box}\n╰${'─'.repeat(38)}╯`, 40), [U]);
 });

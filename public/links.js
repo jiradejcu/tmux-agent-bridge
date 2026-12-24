@@ -24,8 +24,7 @@
   const MARGIN = 6;
 
   // text: the screen without escapes, width: the pane's columns (0 = unknown: never join).
-  // → [{ url, first, parts: [[start, end], …] }]; parts are offsets in text, one per row.
-  // first: the link if it did not continue on the next row, when joining was a guess.
+  // → [{ url, parts: [[start, end], …] }]; parts are offsets in text, one per row.
   function find(text, width = 0) {
     const rows = text.split('\n'), at = [];
     let o = 0;
@@ -37,15 +36,12 @@
         if (m.index < (taken.get(i) || 0)) continue;
         let raw = m[0], row = i, end = m.index + raw.length;
         const parts = [[at[i] + m.index, at[i] + end]];
-        let guess = false;
         while (width && row + 1 < rows.length) {
           // continues only if nothing but a border follows and the row is full
           const used = cols(rows[row].slice(0, end));
           if (/[^\s│┃|]/.test(rows[row].slice(end)) || used < width - MARGIN) break;
           const n = NEXT.exec(rows[row + 1]);
           if (!n || /^https?:\/\//i.test(n[2]) || /^(?:[-*+•]|\d+[.)])$/.test(n[2])) break;
-          // tmux wraps at the very edge and restarts in column 0; anything else is an app's own wrap
-          if (used < width || n[1]) guess = true;
           row++;
           end = n[0].length;
           raw += n[2];
@@ -60,8 +56,7 @@
           parts.pop();
         }
         if (!/^https?:\/\/[^/?#]/i.test(url)) continue;
-        const first = trim(m[0]);
-        out.push({ url, first: guess && first !== url ? first : null, parts });
+        out.push({ url, parts });
       }
     }
     return out;

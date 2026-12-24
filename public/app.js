@@ -1022,19 +1022,12 @@
     link = links[a.dataset.l];
     if (!link) return;
     $('#linkUrl').textContent = link.url;
-    $('#linkFirst').hidden = !link.first;
     linkDlg.showModal();
   });
   linkDlg.addEventListener('click', async (e) => {
     if (e.target === linkDlg) { linkDlg.close(); return; }
     const act = e.target.closest('[data-link]')?.dataset.link;
     if (!act) return;
-    if (act === 'first') { // the next row was not part of it
-      link = { url: link.first };
-      $('#linkUrl').textContent = link.url;
-      $('#linkFirst').hidden = true;
-      return;
-    }
     if (act === 'open') window.open(link.url, '_blank', 'noopener');
     else if (!(await copyText(link.url, linkDlg))) { toast('Could not copy: long-press the link above', 3500); return; }
     else { toast('Link copied', 1200); haptic(); }
