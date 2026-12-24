@@ -304,6 +304,18 @@ t('PWA at phone size: pair link → Needs you inbox → answer with a key button
     // colors come through as styled spans
     typeLine(sockA, `printf '\\033[31mred-text\\033[0m\\n'`);
     await page.waitForFunction(() => [...document.querySelectorAll('#term span')].some((s) => s.textContent === 'red-text' && s.style.color === 'var(--c1)'), { timeout: 10000 });
+    // a link wrapped over several rows: one tap shows it whole, Copy puts it on the clipboard
+    await browser.defaultBrowserContext().overridePermissions(relay, ['clipboard-read', 'clipboard-write', 'clipboard-sanitized-write']);
+    const url = `https://example.com/${'abcdefghij'.repeat(9)}?a=1&b=2`;
+    typeLine(sockA, `clear; echo '${url}'; echo link-end`);
+    await page.waitForFunction(() => /\nlink-end/.test(document.querySelector('#term')?.textContent) && document.querySelectorAll('#term .lnk').length >= 3, { timeout: 10000 });
+    await (await page.$$('#term .lnk')).at(-2).tap();
+    await page.waitForFunction(() => document.querySelector('#linkDlg').open, { timeout: 5000 });
+    assert.equal(await page.$eval('#linkUrl', (e) => e.textContent), url);
+    if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT });
+    await page.tap('[data-link="copy"]');
+    await page.waitForFunction(() => !document.querySelector('#linkDlg').open, { timeout: 5000 });
+    assert.equal(await page.evaluate(() => navigator.clipboard.readText()), url);
     // the chat box sends text + Enter
     await page.type('#msg', 'echo typed-$((2+3))');
     await page.tap('#sendBtn');

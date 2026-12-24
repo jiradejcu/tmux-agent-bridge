@@ -50,7 +50,7 @@
       <div class="seg">
         <button data-mode="phone" title="Resize the tmux window to this screen while you look at it">Phone</button>
         <button data-mode="fit" title="Keep the window's size; shrink text to fit">Fit</button>
-        <button data-mode="pan" title="Keep the window's size; scroll sideways">Pan</button>
+        <button data-mode="pan" title="Resize the tmux window to 120 columns while you look at it; scroll sideways">Pan</button>
       </div>
       <div class="mlabel">Text</div>
       <div class="seg">
@@ -141,6 +141,16 @@
     <div id="swList"></div>
   </dialog>
 
+  <dialog id="linkDlg" class="sheet">
+    <div class="grab"></div>
+    <div id="linkUrl"></div>
+    <button id="linkFirst" class="ghost" data-link="first" hidden>Wrong ending? Use only the first row</button>
+    <div class="row">
+      <button data-link="open">Open</button>
+      <button data-link="copy" class="primary">Copy link</button>
+    </div>
+  </dialog>
+
   <!-- ============ add / edit machine ============ -->
   <dialog id="machineDlg">
     <form method="dialog" id="machineForm">
@@ -163,6 +173,7 @@
 
   <div id="toast" hidden></div>
   <script src="e2e.js"></script>
+  <script src="links.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

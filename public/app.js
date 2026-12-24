@@ -580,16 +580,35 @@
     if (st.u || st.s) css += `text-decoration:${st.u ? 'underline' : ''} ${st.s ? 'line-through' : ''};`;
     return css;
   }
-  function ansiToHtml(text) {
+  const OSC_CSI = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-9;:?]*[A-Za-z]|\x1b/g;
+  let links = []; // the links on the rendered screen; <span class="lnk" data-l="index">
+  function ansiToHtml(text, width) {
     const st = { fg: null, bg: null, b: 0, d: 0, i: 0, u: 0, r: 0, s: 0 };
-    let out = '';
-    const parts = text.split(/\x1b\[([0-9;:]*)m/);
+    let out = '', pos = 0;
+    const parts = text.split(/\x1b\[([0-9;:]*)m/).map((s, k) => (k % 2 ? s : s.replace(OSC_CSI, '')));
+    links = Links.find(parts.filter((_, k) => k % 2 === 0).join(''), width);
+    const marks = links.flatMap((l, i) => l.parts.map(([a, b]) => [a, b, i])).sort((x, y) => x[0] - y[0]);
+    // one run of text → html, with the links in it (a color change may split a link)
+    let mk = 0;
+    const run = (s) => {
+      let h = '', i = 0;
+      const end = pos + s.length;
+      while (mk < marks.length && marks[mk][0] < end) {
+        const [a, b, l] = marks[mk], from = Math.max(a - pos, 0), to = Math.min(b - pos, s.length);
+        h += `${cells(esc(s.slice(i, from)))}<span class="lnk" role="link" data-l="${l}">${cells(esc(s.slice(from, to)))}</span>`;
+        i = to;
+        if (b > end) break;
+        mk++;
+      }
+      pos = end;
+      return h + cells(esc(s.slice(i)));
+    };
     for (let k = 0; k < parts.length; k++) {
       if (k % 2) { sgr(st, parts[k]); continue; }
-      const s = parts[k].replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-9;:?]*[A-Za-z]|\x1b/g, '');
+      const s = parts[k];
       if (!s) continue;
       const css = styleOf(st);
-      out += css ? `<span style="${css}">${cells(esc(s))}</span>` : cells(esc(s));
+      out += css ? `<span style="${css}">${run(s)}</span>` : run(s);
     }
     return out;
   }
@@ -598,7 +617,8 @@
   // ----- width modes -----
   //   phone: the tmux window is resized to this screen while you look at it (TUIs redraw to fit)
   //   fit:   the window keeps its size; text shrinks until a whole line fits
-  //   pan:   the window keeps its size; no wrapping, scroll sideways
+  //   pan:   the window is resized to PAN_COLS columns while you look at it; no wrapping, scroll sideways
+  const PAN_COLS = 120;
   const FONTS = [8, 9, 10, 11, 12, 13, 14, 15, 16, 18, 20, 22];
   let font = store.get('font', 13);
   let mode = store.get('widthMode', 'phone');
@@ -619,6 +639,7 @@
     };
   };
   let fitTimer = null, lastFit = '';
+  const sized = (m) => m === 'phone' || m === 'pan'; // modes that resize the tmux window
   const typing = () => document.activeElement === msg && !matchMedia('(pointer:fine)').matches;
   function layout(force = false) {
     let px = font;
@@ -630,14 +651,14 @@
     const cell = charSize(px).w;
     if (cell !== cellW) { cellW = cell; glyphW.clear(); }
     term.dataset.mode = mode;
-    if (mode !== 'phone' || !view.conn || !view.target) return;
-    // phone width: ask the bridge to size the window to us (debounced; rows only
+    if (!sized(mode) || !view.conn || !view.target) return;
+    // phone/pan width: ask the bridge to size the window to us (debounced; rows only
     // while the keyboard is down, so opening it doesn't make the TUI redraw)
     clearTimeout(fitTimer);
     fitTimer = setTimeout(() => {
-      if (mode !== 'phone' || !view.conn || !view.target) return;
+      if (!sized(mode) || !view.conn || !view.target) return;
       const box = termBox(), ch = charSize(font);
-      const cols = Math.floor(box.w / ch.w);
+      const cols = mode === 'pan' ? PAN_COLS : Math.floor(box.w / ch.w);
       let rows = Math.floor(box.h / ch.h);
       if (typing() && view.rows) rows = view.rows;
       view.rows = rows;
@@ -649,7 +670,7 @@
   }
   function setMode(m) {
     if (m === mode) return;
-    if (mode === 'phone' && view.conn && view.target) view.conn.send({ type: 'resize', cols: 0 }, true);
+    if (sized(mode) && !sized(m) && view.conn && view.target) view.conn.send({ type: 'resize', cols: 0 }, true);
     mode = m;
     lastFit = '';
     store.set('widthMode', m);
@@ -711,7 +732,7 @@
     pendingPane = null;
     const gap = fromBottom();
     if (view.jumpToBottom) pinned = true;
-    let html = m.ansi ? ansiToHtml(m.text) : cells(esc(m.text));
+    let html = ansiToHtml(m.text, m.w);
     // mark the cursor's line (the screen is the last m.h lines)
     if (m.h && m.cy != null) {
       const lines = m.text.split('\n').length;
@@ -991,6 +1012,45 @@
     if (c) openSession(c, s[1], false);
     else showHome();
   });
+
+  // ----- tap a link: copy or open it (wrapped rows joined) -----
+  const linkDlg = $('#linkDlg');
+  let link = null;
+  term.addEventListener('click', (e) => {
+    const a = e.target.closest?.('.lnk');
+    if (!a || !getSelection().isCollapsed) return; // a drag that selected text is not a tap
+    link = links[a.dataset.l];
+    if (!link) return;
+    $('#linkUrl').textContent = link.url;
+    $('#linkFirst').hidden = !link.first;
+    linkDlg.showModal();
+  });
+  linkDlg.addEventListener('click', async (e) => {
+    if (e.target === linkDlg) { linkDlg.close(); return; }
+    const act = e.target.closest('[data-link]')?.dataset.link;
+    if (!act) return;
+    if (act === 'first') { // the next row was not part of it
+      link = { url: link.first };
+      $('#linkUrl').textContent = link.url;
+      $('#linkFirst').hidden = true;
+      return;
+    }
+    if (act === 'open') window.open(link.url, '_blank', 'noopener');
+    else if (!(await copyText(link.url, linkDlg))) { toast('Could not copy: long-press the link above', 3500); return; }
+    else { toast('Link copied', 1200); haptic(); }
+    linkDlg.close();
+  });
+  // navigator.clipboard needs https; a bridge opened over plain http uses the old way
+  async function copyText(text, host) {
+    try { await navigator.clipboard.writeText(text); return true; } catch {}
+    const t = el('textarea', { value: text, readOnly: true });
+    host.append(t); // inside the dialog: the page behind a modal can't take focus
+    t.select();
+    let ok = false;
+    try { ok = document.execCommand('copy'); } catch {}
+    t.remove();
+    return ok;
+  }
 
   // ----- switcher: every agent on every machine, needs-you first -----
   const sheet = $('#switcher');

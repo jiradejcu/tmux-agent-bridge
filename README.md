@@ -85,7 +85,7 @@ The machine list and secrets live in the app's local storage on your phone.
   ＋ on a machine opens a new tmux window there (optionally starting `AGENT_CMD`); ✎ edits/removes it; ↻ reconnects.
   A machine shows **machine offline** when the relay is reachable but that machine's bridge isn't connected.
 - **Terminal**: the pane with its colors. It follows new output; scroll up and it keeps your place
-  (↓ jumps back, blue when there's new output). Long-press to select and copy; the view holds still while you select.
+  (↓ jumps back, blue when there's new output). Tap a link to copy or open it, even one wrapped over several rows. Long-press to select and copy; the view holds still while you select.
   Pinch to change the text size.
 - **Width** (⋯ menu):
   - **Phone** (default): while you look at a window, the bridge resizes that tmux window to your screen
@@ -93,7 +93,7 @@ The machine list and secrets live in the app's local storage on your phone.
     It gets its own size back a few seconds after you leave it (or when the bridge stops). A laptop attached
     to the same window sees it shrink meanwhile.
   - **Fit**: the window keeps its size; the text shrinks until a whole line fits.
-  - **Pan**: the window keeps its size; no wrapping, scroll sideways.
+  - **Pan**: the window is resized to 120 columns while you look at it; no wrapping, scroll sideways.
 - **Quick replies**: when the agent asks, its options appear as buttons above the keys ("1 Yes", "2 No",
   "Yes, I trust this folder", y/n). Numbered menus get the digit; arrow menus get ↓…⏎.
 - **Key row**: Esc, Tab, **Ctrl** latch (tap, then a key or a letter: Ctrl + u = `C-u`), End right after it (Ctrl + End),
