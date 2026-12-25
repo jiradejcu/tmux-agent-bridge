@@ -456,6 +456,9 @@ async function syncTargets() {
   if (changed) overviewSoon(true);
 }
 
+// AGENT_CMD: what a new window can start, several commands separated by ";" (the first is the default)
+const agentCmds = [...new Set((process.env.AGENT_CMD || '').split(';').map((c) => c.trim()).filter(Boolean))];
+
 function overview() {
   return {
     type: 'overview',
@@ -722,7 +725,7 @@ function handleClient(ws) {
     reply({ type: 'status', target, status: w.status });
   };
 
-  reply({ type: 'hello', name: cfg.name, session: cfg.session, agentCmd: !!process.env.AGENT_CMD });
+  reply({ type: 'hello', name: cfg.name, session: cfg.session, agentCmd: agentCmds.length > 0, agentCmds });
   reply(overview());
 
   ws.on('message', async (raw) => {
@@ -765,7 +768,7 @@ function handleClient(ws) {
           await fullLink(current, { url: m.url, i: Number(m.i), n: Number(m.n) }, (url) => reply({ type: 'fulllink', id: m.id, url }));
           break;
         }
-        case 'newwindow': {
+        case 'newwindow': { // { name, startAgent, cmd }: cmd is one of agentCmds, else the first
           // no name: tmux names it after what runs there (the Claude session, see setupAutoRename)
           const name = cleanName(m.name);
           const dir = process.env.AGENT_DIR || process.env.HOME || '/';
@@ -778,7 +781,7 @@ function handleClient(ws) {
             const { stdout } = await tmux('new-window', '-P', '-F', '#{session_name}:#{window_index}', '-t', `${cfg.session}:`, ...(name ? ['-n', name] : []), '-c', dir);
             id = stdout.trim();
           }
-          if (m.startAgent && process.env.AGENT_CMD) await sendText(id, process.env.AGENT_CMD, true);
+          if (m.startAgent && agentCmds.length) await sendText(id, agentCmds.includes(m.cmd) ? m.cmd : agentCmds[0], true);
           await syncTargets();
           await subscribe(id);
           break;

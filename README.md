@@ -82,7 +82,7 @@ The machine list and secrets live in the app's local storage on your phone.
 ## Using it
 
 - **Home**: all machines and windows, sorted needs-you → working → idle, with each window's last line.
-  ＋ on a machine opens a new tmux window there (optionally starting `AGENT_CMD`); ✎ edits/removes it; ↻ reconnects.
+  ＋ on a machine opens a new tmux window there and starts `AGENT_CMD` in it; if that lists several commands, it asks which one (or just a shell); ✎ edits/removes it; ↻ reconnects.
   A machine shows **machine offline** when the relay is reachable but that machine's bridge isn't connected.
 - **Terminal**: the pane with its colors. It follows new output; scroll up and it keeps your place
   (↓ jumps back, blue when there's new output). Tap a link to copy or open it, even one wrapped over several rows or cut short with "…" (the bridge widens the window for a moment to read the rest). Long-press to select and copy; the view holds still while you select.
@@ -163,7 +163,7 @@ is reachable from the paired phone.
 | `HOST` / `PORT` | `127.0.0.1` / `3000` | local UI |
 | `TMUX_SESSION` | `agent` | session created on start; new windows go here |
 | `AUTO_RENAME` | `1` | name windows running Claude Code after their session (its terminal title); `0` = off. Only replaces tmux's default `automatic-rename-format`; windows you renamed keep their name |
-| `AGENT_CMD`, `AGENT_DIR` | `claude` (via install.sh) / `$HOME` | started in new sessions/windows |
+| `AGENT_CMD`, `AGENT_DIR` | `claude` (via install.sh) / `$HOME` | started in new sessions/windows. Several commands to choose from on the phone: `AGENT_CMD="claude;claude --resume;claude --model opus"` (keep the quotes; the first is the default and the one started at boot) |
 | `CHROME_URL` | `http://127.0.0.1:9222` | |
 | `CHROME_HEADLESS` | `auto` | `auto` = headless when there's no display |
 | `CHROME_WINDOW_SIZE` | `1280,900` | try `412,900` for a phone-shaped page |

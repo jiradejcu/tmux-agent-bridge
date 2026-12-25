@@ -188,6 +188,7 @@
         case 'hello':
           this.hostname = msg.name;
           this.agentCmd = msg.agentCmd;
+          this.agentCmds = msg.agentCmds;
           sharePush(this); // every (re)connect: new machines and refreshed subscriptions get it too
           break;
         case 'push-ok':
@@ -343,7 +344,7 @@
           el('button', { textContent: '↓', title: 'Move down', disabled: i === machines.length - 1, onclick: () => moveMachine(i, 1) }),
         ] : [
           el('button', { textContent: '↻', title: 'Reconnect', onclick: () => c.reconnectNow() }),
-          el('button', { textContent: '＋', title: 'New window', onclick: () => newWindow(c) }),
+          el('button', { textContent: '＋', title: 'New window', onclick: () => newAgent(c) }),
           el('button', { textContent: '✎', title: 'Edit', onclick: () => editMachine(m) }),
         ];
         const head = el('div', { className: 'mhead' },
@@ -366,16 +367,24 @@
     });
   }
 
-  function newWindow(conn, startAgent) {
-    // no name: the window names itself after what runs there (Claude's session topic);
-    // rename it later from the ⋯ menu
-    const name = '';
-    if (startAgent === undefined) startAgent = !!conn.agentCmd && confirm('Start the agent command in it?');
-    if (conn.send({ type: 'newwindow', name, startAgent })) {
-      // the server subscribes us to the new window; open it
-      openSession(conn, null);
-    }
+  // no name: the window names itself after what runs there (Claude's session topic);
+  // rename it later from the ⋯ menu
+  function newWindow(conn, opts) {
+    // the server subscribes us to the new window; open it
+    if (conn.send({ type: 'newwindow', name: '', ...opts })) openSession(conn, null);
   }
+
+  // start the agent in a new window; asks which command only if the machine's AGENT_CMD has several
+  const newDlg = $('#newDlg');
+  function newAgent(conn) {
+    const cmds = conn.agentCmds || []; // older bridges don't send the list
+    if (cmds.length < 2) { newWindow(conn, { startAgent: !!conn.agentCmd }); return; }
+    const row = (label, opts) => el('button', { className: 'cmd', textContent: label, onclick: () => { newDlg.close(); newWindow(conn, opts); } });
+    $('#newTitle').textContent = `New window on ${conn.label}`;
+    $('#newList').replaceChildren(...cmds.map((cmd) => row(cmd, { startAgent: true, cmd })), row('Shell only', {}));
+    newDlg.showModal();
+  }
+  newDlg.addEventListener('click', (e) => { if (e.target === newDlg) newDlg.close(); });
 
   // ---------- add / edit machine ----------
   const dlg = $('#machineDlg');
@@ -1086,8 +1095,8 @@
     }
     if (view.conn) {
       list.append(el('div', { className: 'row' },
-        el('button', { textContent: `＋ Window on ${view.conn.label}`, onclick: () => { sheet.close(); newWindow(view.conn, false); } }),
-        view.conn.agentCmd ? el('button', { textContent: '＋ Agent', onclick: () => { sheet.close(); newWindow(view.conn, true); } }) : null));
+        el('button', { textContent: `＋ Window on ${view.conn.label}`, onclick: () => { sheet.close(); newWindow(view.conn); } }),
+        view.conn.agentCmd ? el('button', { textContent: '＋ Agent', onclick: () => { sheet.close(); newAgent(view.conn); } }) : null));
     }
     sheet.showModal();
   }
@@ -1304,10 +1313,10 @@
     }
     const c = view.conn;
     if (!c) return;
-    if (act === 'newwindow') newWindow(c, false);
+    if (act === 'newwindow') newWindow(c);
     if (act === 'newagent') {
       if (!c.agentCmd) toast('Set AGENT_CMD on that machine first');
-      else newWindow(c, true);
+      else newAgent(c);
     }
     if (act === 'renamewindow' && view.target) {
       const cur = c.targets.find((t) => t.id === view.target)?.name || '';

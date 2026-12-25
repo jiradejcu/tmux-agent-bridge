@@ -7,7 +7,8 @@
 # Options:
 #   --relay URL            connect out to your Cloudflare relay (no Tailscale), e.g. https://agents-relay.you.workers.dev
 #   --relay-key KEY        the relay's RELAY_KEY, if you set one
-#   --agent-cmd CMD        command to start in the tmux session and in new windows (default: claude)
+#   --agent-cmd CMD        command to start in the tmux session and in new windows (default: claude);
+#                          several to choose from on the phone: "claude;claude --resume" (first = default)
 #   --no-agent             start just a shell, no agent
 #   --agent-dir DIR        working dir for the agent (default: $HOME)
 #   --headful              run Chrome with a visible window (desktop machines)
@@ -60,7 +61,7 @@ setvar() { # setvar NAME VALUE: replace or append in $CONF
 set_agent_cmd() {
   if [ "$AGENT_SET" = 1 ] && [ -f "$CONF" ]; then
     say "Setting AGENT_CMD=${AGENT_CMD:-<none>} in $CONF"
-    setvar AGENT_CMD "$AGENT_CMD"
+    setvar AGENT_CMD "\"$AGENT_CMD\"" # quoted: the file is also read by bash
   fi
 }
 
@@ -159,8 +160,8 @@ if [ "$NO_CHROME" = 0 ] && [ -z "$(find_chrome)" ]; then
   fi
 fi
 
-if [ -n "$AGENT_CMD" ] && ! bash -lc "command -v ${AGENT_CMD%% *}" >/dev/null 2>&1; then
-  say "Note: '${AGENT_CMD%% *}' isn't installed for $USER yet; the tmux session will start it once it is (or use --agent-cmd / --no-agent)"
+if [ -n "$AGENT_CMD" ] && ! bash -lc "command -v ${AGENT_CMD%%[ ;]*}" >/dev/null 2>&1; then
+  say "Note: '${AGENT_CMD%%[ ;]*}' isn't installed for $USER yet; the tmux session will start it once it is (or use --agent-cmd / --no-agent)"
 fi
 
 # ---- app deps ----
@@ -182,7 +183,7 @@ HOST=127.0.0.1
 PORT=$PORT
 TMUX_SESSION=agent
 AGENT_DIR=$AGENT_DIR
-AGENT_CMD=$AGENT_CMD
+AGENT_CMD="$AGENT_CMD"
 CHROME_URL=http://127.0.0.1:9222
 CHROME_HEADLESS=$([ "$HEADFUL" = 1 ] && echo 0 || echo auto)
 CHROME_WINDOW_SIZE=1280,900

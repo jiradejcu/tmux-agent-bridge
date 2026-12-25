@@ -54,7 +54,7 @@ function startBridge(name, sock, secret, extra = {}) {
       RELAY_URL: relay, RELAY_KEY, PAIR_SECRET: secret, LOCAL_HTTP: '0',
       IDLE_MS: '700', PROMPT_MS: '300', POLL_MS: '150', BG_POLL_MS: '250',
       CHROME_URL: 'http://127.0.0.1:1', PUSH_FILE: path.join(TMP, `${name}-push.json`), NTFY_URL: '',
-      UPLOAD_DIR: path.join(TMP, `${name}-uploads`),
+      UPLOAD_DIR: path.join(TMP, `${name}-uploads`), AGENT_CMD: 'echo only-one',
       ...extra,
     },
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -91,7 +91,7 @@ before(async () => {
     return;
   }
   httpA = await freePort();
-  startBridge('alpha', sockA, secretA, { LOCAL_HTTP: '1', HOST: '127.0.0.1', PORT: String(httpA), TOKEN });
+  startBridge('alpha', sockA, secretA, { LOCAL_HTTP: '1', HOST: '127.0.0.1', PORT: String(httpA), TOKEN, AGENT_CMD: 'echo first; echo second --opt' });
   bridgeB = startBridge('beta', sockB, secretB, NO_LOCALE);
   try {
     await until(async () => procs.filter((p) => /\[relay\] connected/.test(p.log)).length === 2, 45000, 'bridges connected');
@@ -352,6 +352,23 @@ t('PWA at phone size: pair link → Needs you inbox → answer with a key button
     // leaving gives the window its size back
     await page.tap('#backBtn');
     await until(async () => width() >= 100, 10000, 'window size restored');
+    // ＋ on a machine with several start commands asks which one
+    const plus = (name) => page.waitForFunction((n) => {
+      const card = [...document.querySelectorAll('#homeList .card')].find((c) => c.querySelector('.mname')?.textContent === n && c.querySelector('.dot.online'));
+      card?.querySelector('[title="New window"]').click();
+      return !!card;
+    }, { timeout: 15000 }, name);
+    await plus('alpha');
+    await page.waitForFunction(() => document.querySelector('#newDlg').open, { timeout: 5000 });
+    if (process.env.SHOT) await page.screenshot({ path: `${process.env.SHOT}-new.png` });
+    assert.deepEqual(await page.$$eval('#newList .cmd', (bs) => bs.map((b) => b.textContent)), ['echo first', 'echo second --opt', 'Shell only']);
+    await (await page.$$('#newList .cmd'))[1].tap();
+    await page.waitForFunction(() => /\nsecond --opt/.test(document.querySelector('#term')?.textContent), { timeout: 10000 });
+    // with only one it starts right away
+    await page.goto(`${relay}/?second#pair=${secretB}&k=${RELAY_KEY}`);
+    await plus('beta');
+    await page.waitForFunction(() => /\nonly-one/.test(document.querySelector('#term')?.textContent), { timeout: 10000 });
+    assert.equal(await page.$eval('#newDlg', (d) => d.open), false);
   } finally {
     await browser.close();
   }

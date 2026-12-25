@@ -16,8 +16,10 @@ fi
 
 tmux new-session -d -s "$SESSION" -c "$DIR" -x 120 -y 40
 # Run the agent inside a normal shell, so the window survives if the agent exits.
-if [ -n "${AGENT_CMD:-}" ]; then
-  tmux send-keys -t "$SESSION" -l -- "$AGENT_CMD"
+# AGENT_CMD may list several commands ("claude;claude --resume"): the first is the default.
+CMD="${AGENT_CMD:-}"; CMD="${CMD%%;*}"
+if [ -n "$CMD" ]; then
+  tmux send-keys -t "$SESSION" -l -- "$CMD"
   tmux send-keys -t "$SESSION" Enter
 fi
 echo "started tmux session '$SESSION' in $DIR"
