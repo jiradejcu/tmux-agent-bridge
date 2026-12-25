@@ -24,7 +24,8 @@
   const MARGIN = 6;
 
   // text: the screen without escapes, width: the pane's columns (0 = unknown: never join).
-  // → [{ url, parts: [[start, end], …] }]; parts are offsets in text, one per row.
+  // → [{ url, parts: [[start, end], …], cut }]; parts are offsets in text, one per row;
+  // cut: the app shortened it to fit (Claude Code's code blocks and tables end in …).
   function find(text, width = 0) {
     const rows = text.split('\n'), at = [];
     let o = 0;
@@ -48,19 +49,34 @@
           parts.push([at[row] + n[1].length, at[row] + end]);
           taken.set(row, end);
         }
-        const url = trim(raw);
-        for (let cut = raw.length - url.length; cut > 0;) {
+        const url = trim(raw), cut = rows[row][end] === '\u2026';
+        for (let extra = raw.length - url.length; extra > 0;) {
           const p = parts.at(-1), len = p[1] - p[0];
-          if (cut < len) { p[1] -= cut; break; }
-          cut -= len;
+          if (extra < len) { p[1] -= extra; break; }
+          extra -= len;
           parts.pop();
         }
         if (!/^https?:\/\/[^/?#]/i.test(url)) continue;
-        out.push({ url, parts });
+        out.push({ url, parts, cut });
       }
     }
     return out;
   }
 
-  globalThis.Links = { find };
+  // A cut link among the links of its screen → what identifies it on a wider one: its
+  // visible start, and which of the links starting like that it is.
+  function key(links, link) {
+    const same = links.filter((l) => l.url.startsWith(link.url));
+    return { url: link.url, i: same.indexOf(link), n: same.length };
+  }
+  // The whole link for that key, from the links of the wider screen. null when it is still
+  // cut, or when several different links could be it: no link is better than a wrong one.
+  function full(links, { url, i, n }) {
+    const same = links.filter((l) => l.url.startsWith(url));
+    if (!same.length || same.some((l) => l.cut)) return null;
+    if (new Set(same.map((l) => l.url)).size === 1) return same[0].url;
+    return same.length === n ? same[i]?.url ?? null : null;
+  }
+
+  globalThis.Links = { find, key, full };
 })();

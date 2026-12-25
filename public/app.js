@@ -948,6 +948,7 @@
         case 'status': if (m.target === this.target) setStatus(m.status); break;
         case 'error': toast(m.message, 4000); break;
         case 'uploaded': imageUploaded(m); break;
+        case 'fulllink': gotFullLink(m); break;
         case 'browser':
           screenMsg.hidden = !!m.connected;
           if (!m.connected) screenMsg.textContent = m.error || 'Chrome disconnected';
@@ -1021,9 +1022,29 @@
     if (!a || !getSelection().isCollapsed) return; // a drag that selected text is not a tap
     link = links[a.dataset.l];
     if (!link) return;
-    $('#linkUrl').textContent = link.url;
+    showLink();
     linkDlg.showModal();
+    if (!link.cut) return;
+    // the app shortened it to fit the screen ("…"): the bridge reads the rest of it
+    const asked = link;
+    if (view.conn?.send({ type: 'fulllink', id: ++linkAsk, ...Links.key(links, link) }, true)) {
+      showLink('Cut off on screen. Getting the whole link…', true);
+      setTimeout(() => { if (link === asked && asked.cut) showLink(CUT); }, 6000);
+    } else showLink(CUT);
   });
+  const CUT = 'Could not get the whole link: this is only the part on screen.';
+  let linkAsk = 0;
+  function showLink(note = '', wait = false) {
+    $('#linkUrl').textContent = link.url + (link.cut ? '…' : '');
+    $('#linkNote').textContent = note;
+    $('#linkNote').hidden = !note;
+    for (const b of linkDlg.querySelectorAll('[data-link]')) b.disabled = wait;
+  }
+  function gotFullLink(m) {
+    if (m.id !== linkAsk || !link?.cut) return;
+    if (m.url) link = { url: m.url };
+    showLink(m.url ? '' : CUT);
+  }
   linkDlg.addEventListener('click', async (e) => {
     if (e.target === linkDlg) { linkDlg.close(); return; }
     const act = e.target.closest('[data-link]')?.dataset.link;

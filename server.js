@@ -15,6 +15,7 @@ import WebSocket, { WebSocketServer } from 'ws';
 import puppeteer from 'puppeteer-core';
 import { classify, strongPrompt, summary, activity, makeConfig, choices, stripAnsi } from './status.js';
 import { PushStore } from './webpush.js';
+import './public/links.js'; // globalThis.Links, shared with the phone
 
 const run = promisify(execFile);
 if (!globalThis.crypto?.subtle) globalThis.crypto = crypto.webcrypto; // Node 18
@@ -234,6 +235,7 @@ async function sendWheel(target, cap, up, n, x, y) {
 // wrapped. The window's own size comes back when no phone is looking any more.
 const fitted = new Map(); // target -> { w, h, by: Set<client>, timer }
 async function fitWindow(target, client, cols, rows) {
+  await widening.get(target);
   cols = Math.max(20, Math.min(400, Math.round(cols) || 0));
   rows = Math.max(5, Math.min(200, Math.round(rows) || 0));
   let f = fitted.get(target);
@@ -256,15 +258,58 @@ function unfitWindow(target, client, delay = 2500) {
   f.timer = setTimeout(() => restoreWindow(target), delay);
 }
 async function restoreWindow(target) {
+  await widening.get(target);
   const f = fitted.get(target);
   if (!f || f.by.size) return;
   fitted.delete(target);
-  // back to the old size, then let tmux size it from attached clients again (if any)
-  await tmux('resize-window', '-t', target, '-x', String(f.w), '-y', String(f.h)).catch(() => {});
+  await freeSize(target, f.w, f.h);
+}
+// back to the old size, then let tmux size it from attached clients again (if any)
+async function freeSize(target, w, h) {
+  await tmux('resize-window', '-t', target, '-x', String(w), '-y', String(h)).catch(() => {});
   await tmux('set-option', '-w', '-u', '-t', target, 'window-size').catch(() => {});
 }
 async function restoreAll() {
   for (const [t, f] of fitted) { clearTimeout(f.timer); f.by.clear(); await restoreWindow(t); }
+}
+
+// ---------- links the app cut short ----------
+// Claude Code shortens a long link in a code block or table to the window's width ("…"),
+// so the rest of it isn't in tmux at all. Make the window very wide for a moment, read the
+// link from the redrawn screen, and put the size back; the phone's view is held meanwhile.
+const WIDE_COLS = 1000;
+const widening = new Map(); // target -> promise, settled once its size is back
+async function fullLink(watcher, key, found) {
+  const { target } = watcher;
+  while (widening.has(target)) await widening.get(target);
+  let done;
+  widening.set(target, new Promise((r) => (done = r)));
+  watcher.held = true;
+  try {
+    const { stdout } = await tmux('display-message', '-p', '-t', target, '#{window_width} #{window_height}');
+    const [w, h] = stdout.trim().split(' ').map(Number);
+    let url = null;
+    try {
+      await tmux('resize-window', '-t', target, '-x', String(WIDE_COLS), '-y', String(h));
+      // the same answer twice in a row: one capture may catch the app halfway through a redraw
+      for (let last = null, end = Date.now() + 2500; !url && Date.now() < end;) {
+        await new Promise((r) => setTimeout(r, 100));
+        const cap = await capture(target);
+        const got = Links.full(Links.find(stripAnsi(cap.ansi), cap.w), key);
+        if (got && got === last) url = got;
+        last = got;
+      }
+    } finally {
+      found(url);
+      if (fitted.has(target)) await tmux('resize-window', '-t', target, '-x', String(w), '-y', String(h)).catch(() => {});
+      else await freeSize(target, w, h);
+      await new Promise((r) => setTimeout(r, 300)); // the app redraws at its old size
+    }
+  } finally {
+    watcher.held = false;
+    widening.delete(target);
+    done();
+  }
 }
 
 // ---------- notifications ----------
@@ -323,6 +368,7 @@ class Watcher {
     clearTimeout(this.timer);
   }
   async tick() {
+    if (this.held) return; // see fullLink
     let cap;
     try {
       cap = await capture(this.target);
@@ -330,6 +376,7 @@ class Watcher {
       this.setStatus('gone');
       return;
     }
+    if (this.held) return;
     const { text } = cap;
     const now = Date.now();
     const first = this.status === 'unknown';
@@ -712,6 +759,12 @@ function handleClient(ws) {
           else unfitWindow(current.target, ws, 0);
           await current.tick().catch(() => {});
           break;
+        case 'fulllink': { // { id, url, i, n }: see Links.key → { type: 'fulllink', id, url or null }
+          if (!current) throw new Error('open an agent first');
+          if (typeof m.url !== 'string' || !/^https?:\/\//i.test(m.url)) throw new Error('bad link');
+          await fullLink(current, { url: m.url, i: Number(m.i), n: Number(m.n) }, (url) => reply({ type: 'fulllink', id: m.id, url }));
+          break;
+        }
         case 'newwindow': {
           // no name: tmux names it after what runs there (the Claude session, see setupAutoRename)
           const name = cleanName(m.name);

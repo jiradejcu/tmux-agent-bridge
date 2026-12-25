@@ -316,6 +316,27 @@ t('PWA at phone size: pair link → Needs you inbox → answer with a key button
     await page.tap('[data-link="copy"]');
     await page.waitForFunction(() => !document.querySelector('#linkDlg').open, { timeout: 5000 });
     assert.equal(await page.evaluate(() => navigator.clipboard.readText()), url);
+    // a link the app itself cut to the window's width: the sheet gets the whole one
+    const cutter = path.join(TMP, 'cutter.py');
+    fs.writeFileSync(cutter, [
+      'import os, signal, sys',
+      'def draw(*_):',
+      '    w = os.get_terminal_size().columns; u = sys.argv[1]',
+      '    sys.stdout.write("\\x1b[?1049h\\x1b[2J\\x1b[Hcutter\\r\\n" + (u if len(u) <= w else u[:w-1] + "\\u2026")); sys.stdout.flush()',
+      'signal.signal(signal.SIGWINCH, draw); draw(); input()',
+      'sys.stdout.write("\\x1b[?1049l")',
+    ].join('\n'));
+    typeLine(sockA, `PYTHONIOENCODING=utf8 python3 ${cutter} '${url}'`);
+    await page.waitForFunction(() => /(^|\n)cutter\nhttps.*…/.test(document.querySelector('#term')?.textContent), { timeout: 10000 });
+    const narrow = width();
+    await (await page.$$('#term .lnk')).at(-1).tap();
+    await page.waitForFunction((u) => document.querySelector('#linkUrl').textContent === u, { timeout: 8000 }, url);
+    await page.tap('[data-link="copy"]');
+    await page.waitForFunction(() => !document.querySelector('#linkDlg').open, { timeout: 5000 });
+    assert.equal(await page.evaluate(() => navigator.clipboard.readText()), url);
+    await until(async () => width() === narrow, 5000, 'width back after reading the link');
+    typeLine(sockA, '');
+    await page.waitForFunction(() => /link-end/.test(document.querySelector('#term')?.textContent), { timeout: 10000 });
     // the chat box sends text + Enter
     await page.type('#msg', 'echo typed-$((2+3))');
     await page.tap('#sendBtn');

@@ -85,7 +85,7 @@ The machine list and secrets live in the app's local storage on your phone.
   ＋ on a machine opens a new tmux window there (optionally starting `AGENT_CMD`); ✎ edits/removes it; ↻ reconnects.
   A machine shows **machine offline** when the relay is reachable but that machine's bridge isn't connected.
 - **Terminal**: the pane with its colors. It follows new output; scroll up and it keeps your place
-  (↓ jumps back, blue when there's new output). Tap a link to copy or open it, even one wrapped over several rows. Long-press to select and copy; the view holds still while you select.
+  (↓ jumps back, blue when there's new output). Tap a link to copy or open it, even one wrapped over several rows or cut short with "…" (the bridge widens the window for a moment to read the rest). Long-press to select and copy; the view holds still while you select.
   Pinch to change the text size.
 - **Width** (⋯ menu):
   - **Phone** (default): while you look at a window, the bridge resizes that tmux window to your screen
