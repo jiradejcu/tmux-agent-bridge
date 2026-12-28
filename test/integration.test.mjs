@@ -369,6 +369,39 @@ t('PWA at phone size: pair link → Needs you inbox → answer with a key button
     await plus('beta');
     await page.waitForFunction(() => /\nonly-one/.test(document.querySelector('#term')?.textContent), { timeout: 10000 });
     assert.equal(await page.$eval('#newDlg', (d) => d.open), false);
+    // ⋯ → Copy list: the link gives a fresh browser the same machines, all online
+    await page.goto(`${relay}/?third`);
+    const link = await page.evaluate(async () => {
+      let got = '';
+      navigator.clipboard.writeText = async (x) => { got = x; };
+      document.querySelector('[data-act="copylist"]').click();
+      await new Promise((r) => setTimeout(r, 200));
+      return got;
+    });
+    assert.ok(link.startsWith(`${relay}/#machines=`));
+    const online = () => {
+      const on = [...document.querySelectorAll('#homeList .card')].filter((c) => c.querySelector('.dot.online')).map((c) => c.querySelector('.mname').textContent);
+      return on.includes('alpha') && on.includes('beta') && on.length === 2;
+    };
+    const laptop = await (await browser.createBrowserContext()).newPage();
+    await laptop.goto(link);
+    await laptop.waitForFunction(online, { timeout: 15000 });
+    assert.equal(await laptop.evaluate(() => location.hash), ''); // secrets don't stay in the address bar
+    // pasting it into ＋ Machine works too (an installed app has its own storage), without duplicates
+    const paste = async (pg) => {
+      await pg.click('#addMachineBtn');
+      await pg.$eval('#mdLink', (i, v) => { i.value = v; i.dispatchEvent(new Event('input')); }, link);
+      await pg.click('#machineForm [value="save"]');
+      await pg.waitForFunction(online, { timeout: 15000 });
+    };
+    await paste(laptop);
+    const app = await (await browser.createBrowserContext()).newPage();
+    await app.goto(relay);
+    await paste(app);
+    // a cut-off link adds nothing
+    const bad = await (await browser.createBrowserContext()).newPage();
+    await bad.goto(link.slice(0, -20));
+    assert.equal(await bad.evaluate(() => document.querySelectorAll('#homeList .card').length), 0);
   } finally {
     await browser.close();
   }

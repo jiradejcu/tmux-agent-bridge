@@ -41,6 +41,27 @@
       return null;
     }
   }
+  // One link holding this app's whole machine list, to open in another browser:
+  //   https://<app>/#machines=<base64url JSON>   (after the #, so no server ever sees it)
+  function listLink() {
+    const list = machines.map((m) => Object.fromEntries(FIELDS.filter((f) => f !== 'id' && m[f]).map((f) => [f, m[f]])));
+    const bin = String.fromCharCode(...new TextEncoder().encode(JSON.stringify(list)));
+    return `${location.origin}/#machines=${btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')}`;
+  }
+  // the machines in such a link, or null if it isn't one
+  function parseListLink(link) {
+    try {
+      const v = new URLSearchParams(new URL(link.trim()).hash.slice(1)).get('machines');
+      if (!v) return null;
+      const bin = atob(v.replace(/-/g, '+').replace(/_/g, '/'));
+      const list = JSON.parse(new TextDecoder().decode(Uint8Array.from(bin, (c) => c.charCodeAt(0))));
+      const web = (u) => typeof u === 'string' && /^https?:\/\//.test(u);
+      const ok = list.filter((m) => m && FIELDS.every((f) => m[f] === undefined || typeof m[f] === 'string') && (m.secret ? web(m.relay) : web(m.url)));
+      return ok.length ? ok : null;
+    } catch {
+      return null;
+    }
+  }
   function upsertMachine(info) {
     const { name = '' } = info;
     let m;
@@ -59,10 +80,15 @@
     return m;
   }
 
-  // Opening a pairing link (…/#pair=… or …/#token=…) adds that machine.
+  // Opening a pairing link (…/#pair=… or …/#token=…) adds that machine; …/#machines=… adds a whole list.
   {
     const h = new URLSearchParams(location.hash.slice(1));
-    if (h.get('pair') || h.get('token')) {
+    if (h.get('machines')) {
+      const list = parseListLink(location.href);
+      list?.forEach(upsertMachine);
+      history.replaceState(null, '', location.pathname);
+      setTimeout(() => toast(list ? `Added ${list.length} machine${list.length > 1 ? 's' : ''}` : 'That machine list link is incomplete: copy it again', 4000), 300);
+    } else if (h.get('pair') || h.get('token')) {
       const added = upsertMachine(parseLink(location.href));
       history.replaceState(null, '', location.pathname);
       setTimeout(() => toast(`Added machine${added.name ? ` ${added.name}` : ''}`), 300);
@@ -400,6 +426,7 @@
     dlg.showModal();
   }
   $('#mdLink').addEventListener('input', (e) => {
+    if (parseListLink(e.target.value)) return; // a whole list: Save adds them all
     const p = parseLink(e.target.value);
     if (!p) return;
     $('#mdUrl').value = p.url || p.relay;
@@ -423,6 +450,10 @@
       const c = conns.get(editing.id);
       if (c) unsharePush(c); // stop this machine pushing to this phone
       machines = machines.filter((x) => x !== editing);
+    } else if (v === 'save' && !editing && parseListLink($('#mdLink').value)) {
+      const list = parseListLink($('#mdLink').value);
+      list.forEach(upsertMachine);
+      toast(`Added ${list.length} machine${list.length > 1 ? 's' : ''}`);
     } else if (v === 'save') {
       let info;
       try { info = readForm(); } catch { toast('Invalid URL'); return; }
@@ -472,6 +503,11 @@
       } catch (err) {
         toast(`Push subscription failed: ${err.message}`, 6000);
       }
+    }
+    if (act === 'copylist') {
+      if (!machines.length) { toast('Add a machine first'); return; }
+      if (await copyText(listLink(), document.body)) toast('Copied. Open the link in your other browser. It controls all these machines: keep it like a password', 7000);
+      else toast('Could not copy the link', 3500);
     }
     if (act === 'reorder') {
       if (machines.length < 2) { toast('Add another machine first'); return; }
