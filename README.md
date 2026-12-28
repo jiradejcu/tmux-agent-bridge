@@ -76,8 +76,11 @@ Other options: `--agent-dir`, `--headful` (desktop with a visible Chrome), `--no
 1. Open the first machine's pairing link on your phone. The app opens and adds that machine. **Add to Home Screen** / **Install app**.
 2. For every other machine, open its pairing link the same way (it lands in the same app), or tap **＋ Machine** and paste it.
 
-**Same list in another browser** (a laptop, say): on the phone, ⋯ → **Copy list for another browser**, then open that link there. It adds
-every machine at once. The link controls all of them, so keep it like a password. Machines you add later need a new link.
+**One list on all your devices**: on the phone, ⋯ → **Copy sync link for another browser**, then open that link once on the laptop (or paste it
+under **＋ Machine**). From then on, adding, renaming, reordering or removing a machine on one device shows up on the others within a minute, or when they
+next open the app. The relay stores a single copy, encrypted with a key that is only in the sync link. The link controls all your machines, including ones
+you add later: keep it like a password. Lost a device? On the others use ⋯ → **Stop syncing in this browser**, make a new sync link, and give each
+machine a new pairing secret (below).
 
 The part after `#` never leaves your phone (browsers don't send URL fragments to the server), so the relay never sees the secret.
 The machine list and secrets live in the app's local storage on your phone.

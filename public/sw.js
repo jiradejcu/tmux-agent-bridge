@@ -1,6 +1,6 @@
 // Minimal service worker: makes the app installable, keeps the shell available
 // when a machine is briefly unreachable, and opens the right agent from a notification.
-const CACHE = 'agents-v14';
+const CACHE = 'agents-v15';
 const SHELL = ['./', 'index.html', 'app.js', 'e2e.js', 'links.js', 'style.css', 'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png', 'icon-maskable-512.png'];
 
 self.addEventListener('install', (e) => {
@@ -16,7 +16,8 @@ self.addEventListener('activate', (e) => {
 // network first (so updates show up immediately), cache as fallback
 self.addEventListener('fetch', (e) => {
   const req = e.request;
-  if (req.method !== 'GET' || new URL(req.url).origin !== location.origin) return;
+  const url = new URL(req.url);
+  if (req.method !== 'GET' || url.origin !== location.origin || url.pathname === '/list') return; // the synced list: never from cache
   e.respondWith(
     fetch(req)
       .then((res) => {

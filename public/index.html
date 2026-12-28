@@ -27,7 +27,8 @@
       <button data-act="notify">Enable notifications</button>
       <button data-act="reorder">Reorder machines</button>
       <button data-act="refresh">Refresh all</button>
-      <button data-act="copylist">Copy list for another browser</button>
+      <button data-act="sync">Copy sync link for another browser</button>
+      <button data-act="unsync" hidden>Stop syncing in this browser</button>
     </div>
     <main id="homeList"></main>
   </div>
@@ -162,7 +163,7 @@
   <dialog id="machineDlg">
     <form method="dialog" id="machineForm">
       <h2 id="mdTitle">Add machine</h2>
-      <label>Pairing link printed by install.sh
+      <label>Pairing link printed by install.sh, or a sync link
         <input id="mdLink" placeholder="https://agents-relay.you.workers.dev/#pair=…" autocapitalize="off" autocomplete="off" spellcheck="false">
       </label>
       <div class="or">or</div>

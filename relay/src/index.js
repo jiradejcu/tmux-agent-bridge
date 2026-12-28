@@ -13,10 +13,14 @@
 //   relay   → agent : [idLen u8][client id][ciphertext]
 //   agent   → relay : [idLen u8][client id][ciphertext]
 //   relay   → phone : ciphertext
+// /list (GET, PUT) keeps one encrypted machine list per sync link, so a person's phone
+// and browsers show the same machines. The relay can't read it either.
+//
 // Text frames are only relay control messages ({sys: ...}) and "ping"/"pong".
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
+const LIST_MAX = 64 * 1024;
 
 export default {
   async fetch(req, env) {
@@ -29,6 +33,15 @@ export default {
       const room = url.searchParams.get('room') || '';
       if (!/^[0-9a-f]{32}$/.test(room)) return new Response('bad room', { status: 400 });
       return env.ROOMS.get(env.ROOMS.idFromName(room)).fetch(req);
+    }
+    // the machine list shared by one person's devices: ciphertext, named like a room
+    if (url.pathname === '/list') {
+      if (env.RELAY_KEY && !timingSafeEqual(req.headers.get('x-relay-key') || '', env.RELAY_KEY)) {
+        return new Response('bad relay key', { status: 401 });
+      }
+      const room = url.searchParams.get('room') || '';
+      if (!/^[0-9a-f]{32}$/.test(room)) return new Response('bad room', { status: 400 });
+      return env.ROOMS.get(env.ROOMS.idFromName(`list:${room}`)).fetch(req);
     }
     if (url.pathname === '/health') return new Response('ok');
     return env.ASSETS.fetch(req);
@@ -61,7 +74,25 @@ export class Room {
     try { ws.send(JSON.stringify({ sys: msg.sys, ...msg })); } catch {}
   }
 
+  // GET → the stored bytes and their revision (0 = nothing stored yet).
+  // PUT with x-rev = the revision it was based on → 409 if someone else saved first.
+  async list(req) {
+    const cur = (await this.state.storage.get('list')) || { rev: 0, data: null };
+    const reply = (status, rev, body = null) => new Response(body, { status, headers: { 'x-rev': String(rev), 'cache-control': 'no-store' } });
+    if (req.method === 'GET') return reply(200, cur.rev, cur.data);
+    if (req.method !== 'PUT') return reply(405, cur.rev);
+    if (Number(req.headers.get('content-length')) > LIST_MAX) return reply(413, cur.rev);
+    const data = await req.arrayBuffer();
+    if (!data.byteLength || data.byteLength > LIST_MAX) return reply(413, cur.rev);
+    // read again: another PUT may have finished while this body was arriving
+    const rev = (await this.state.storage.get('list'))?.rev || 0;
+    if (req.headers.get('x-rev') !== String(rev)) return reply(409, rev);
+    await this.state.storage.put('list', { rev: rev + 1, data });
+    return reply(200, rev + 1);
+  }
+
   async fetch(req) {
+    if (new URL(req.url).pathname === '/list') return this.list(req);
     const role = new URL(req.url).pathname === '/ws/agent' ? 'agent' : 'client';
     const [clientEnd, server] = Object.values(new WebSocketPair());
 

@@ -25,7 +25,13 @@
   // relay:  { id, name, relay, secret, key }     via the cloud relay, end-to-end encrypted
   let machines = store.get('machines', []);
   const FIELDS = ['id', 'name', 'url', 'token', 'relay', 'secret', 'key'];
-  const saveMachines = () => store.set('machines', machines.map((m) => Object.fromEntries(FIELDS.filter((f) => m[f]).map((f) => [f, m[f]]))));
+  const plain = (list) => list.map((m) => Object.fromEntries(FIELDS.filter((f) => m[f]).map((f) => [f, m[f]])));
+  // The list shared with this person's other devices (see "one list" below), or null:
+  //   { secret, key, base }   base = the shared list as this app last saw it
+  let shared = store.get('shared', null);
+  // written together: base only means something next to the list it was merged into
+  const storeMachines = () => { store.set('machines', plain(machines)); store.set('shared', shared); };
+  const saveMachines = () => { storeMachines(); syncSoon(); };
   const newId = () => Math.random().toString(36).slice(2, 10);
 
   // links printed by install.sh:
@@ -37,27 +43,6 @@
       const p = new URLSearchParams(u.hash.slice(1));
       if (p.get('pair')) return { relay: u.origin, secret: p.get('pair'), key: p.get('k') || '' };
       return { url: u.origin, token: p.get('token') || u.searchParams.get('token') || '' };
-    } catch {
-      return null;
-    }
-  }
-  // One link holding this app's whole machine list, to open in another browser:
-  //   https://<app>/#machines=<base64url JSON>   (after the #, so no server ever sees it)
-  function listLink() {
-    const list = machines.map((m) => Object.fromEntries(FIELDS.filter((f) => f !== 'id' && m[f]).map((f) => [f, m[f]])));
-    const bin = String.fromCharCode(...new TextEncoder().encode(JSON.stringify(list)));
-    return `${location.origin}/#machines=${btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')}`;
-  }
-  // the machines in such a link, or null if it isn't one
-  function parseListLink(link) {
-    try {
-      const v = new URLSearchParams(new URL(link.trim()).hash.slice(1)).get('machines');
-      if (!v) return null;
-      const bin = atob(v.replace(/-/g, '+').replace(/_/g, '/'));
-      const list = JSON.parse(new TextDecoder().decode(Uint8Array.from(bin, (c) => c.charCodeAt(0))));
-      const web = (u) => typeof u === 'string' && /^https?:\/\//.test(u);
-      const ok = list.filter((m) => m && FIELDS.every((f) => m[f] === undefined || typeof m[f] === 'string') && (m.secret ? web(m.relay) : web(m.url)));
-      return ok.length ? ok : null;
     } catch {
       return null;
     }
@@ -80,14 +65,148 @@
     return m;
   }
 
-  // Opening a pairing link (…/#pair=… or …/#token=…) adds that machine; …/#machines=… adds a whole list.
+  // ---------- one list on all devices ----------
+  // The relay keeps one encrypted copy of the machine list. A sync link opens it:
+  //   https://<relay>/#sync=<secret>[&k=<relay key>]
+  // Room id and AES key come from the secret like for a machine, so the relay can't read it.
+  // Every device merges its own changes since `base` into the shared copy.
+  function parseSyncLink(link) {
+    try {
+      const u = new URL(link.trim());
+      const p = new URLSearchParams(u.hash.slice(1));
+      return p.get('sync') ? { origin: u.origin, secret: p.get('sync'), key: p.get('k') || '' } : null;
+    } catch {
+      return null;
+    }
+  }
+  const syncLink = () => `${location.origin}/#sync=${shared.secret}${shared.key ? `&k=${shared.key}` : ''}`;
+  const sameList = (a, b) => JSON.stringify(plain(a)) === JSON.stringify(plain(b));
+  const address = (m) => m.secret || m.url;
+  function mergeLists(base, mine, theirs) {
+    const by = (list) => new Map(list.map((m) => [m.id, m]));
+    const b = by(base), t = by(theirs);
+    // the same machine added on both sides: keep the shared entry
+    const known = new Set(theirs.map(address));
+    mine = mine.filter((m) => t.has(m.id) || b.has(m.id) || !known.has(address(m)));
+    const m = by(mine);
+    const pick = (id) => {
+      const [x, y, z] = [b.get(id), m.get(id), t.get(id)];
+      const changedHere = x && y ? !sameList([x], [y]) : !!x !== !!y;
+      return changedHere ? y : z;
+    };
+    const order = (list, other) => list.map((e) => e.id).filter((id) => other.has(id)).join();
+    const reordered = order(mine, b) !== order(base, m);
+    const [first, then] = reordered ? [mine, theirs] : [theirs, mine];
+    return [...new Set([...first, ...then].map((e) => e.id))].map(pick).filter(Boolean);
+  }
+  // show `list`, keeping live connections whose address did not change
+  function applyList(list) {
+    if (sameList(list, machines)) return;
+    const old = new Map(machines.map((m) => [m.id, m]));
+    machines = list.map((n) => {
+      const m = old.get(n.id);
+      if (!m) return { ...n };
+      if (['url', 'token', 'relay', 'secret', 'key'].some((f) => (m[f] || '') !== (n[f] || ''))) { conns.get(m.id)?.close(); conns.delete(m.id); }
+      for (const f of FIELDS) delete m[f];
+      return Object.assign(m, n);
+    });
+    syncConns();
+    if (view.conn && conns.get(view.conn.m.id) !== view.conn) showHome();
+    renderHome();
+  }
+  async function listRequest(s, method, rev, body) {
+    s.e2e ??= await E2E.derive(s.secret);
+    const headers = { 'x-relay-key': s.key || '' };
+    if (method === 'PUT') headers['x-rev'] = String(rev);
+    const res = await fetch(`/list?room=${s.e2e.room}`, { method, headers, body, cache: 'no-store' });
+    if (res.status === 409) return null;
+    if (!res.ok || !res.headers.has('x-rev')) throw new Error(`relay said ${res.status}`);
+    return { rev: Number(res.headers.get('x-rev')), data: new Uint8Array(await res.arrayBuffer()) };
+  }
+  async function fetchList(s) {
+    const { rev, data } = await listRequest(s, 'GET');
+    if (!rev) return { rev, list: null };
+    const { header } = await E2E.open(s.e2e.key, 'list', data);
+    const web = (u) => typeof u === 'string' && /^https?:\/\//.test(u);
+    const list = header.machines.filter((m) => m?.id && FIELDS.every((f) => m[f] === undefined || typeof m[f] === 'string') && (m.secret ? web(m.relay) : web(m.url)));
+    return { rev, list: plain(list) };
+  }
+  // the e2e keys stay out of localStorage: they can't be serialised
+  let listAccess = null;
+  const access = () => (listAccess?.secret === shared.secret ? listAccess : (listAccess = { secret: shared.secret, key: shared.key }));
+  async function syncOnce() {
+    for (let i = 0; i < 6; i++) {
+      const s = shared && access();
+      if (!s) return;
+      const { rev, list } = await fetchList(s);
+      if (dlg.open) return; // editing a machine: closing the dialog syncs
+      if (shared?.secret !== s.secret) continue;
+      // nothing there (the relay lost it): put ours back rather than emptying it here
+      const merged = plain(mergeLists(shared.base, plain(machines), list || shared.base));
+      applyList(merged);
+      if (!list || !sameList(merged, list)) {
+        const ok = await listRequest(s, 'PUT', rev, await E2E.seal(s.e2e.key, 'list', { machines: merged }));
+        if (!ok) continue; // another device saved first: merge with that
+        if (shared?.secret !== s.secret) continue;
+      }
+      shared.base = merged;
+      storeMachines();
+      return;
+    }
+    throw new Error('the list keeps changing');
+  }
+  let syncing = null, syncAgain = false;
+  // resolves to true once the shared list and this one agree
+  function syncNow() {
+    if (!shared) return Promise.resolve(false);
+    if (syncing) { syncAgain = true; return syncing; }
+    syncing = (async () => {
+      try {
+        do { syncAgain = false; await syncOnce(); } while (syncAgain);
+        return true;
+      } catch (e) {
+        console.warn('list sync', e); // offline or relay trouble: the next round retries
+        return false;
+      } finally {
+        syncing = null;
+      }
+    })();
+    return syncing;
+  }
+  function syncSoon() { clearTimeout(syncSoon.timer); if (shared) syncSoon.timer = setTimeout(syncNow, 200); }
+
+  // another tab of this browser started, stopped or switched syncing
+  window.addEventListener('storage', (e) => {
+    if (e.key !== 'shared') return;
+    const now = store.get('shared', null);
+    if (now?.secret === shared?.secret) return;
+    shared = now && { ...now, base: [] };
+    syncSoon();
+  });
+  window.addEventListener('online', syncSoon);
+  setInterval(() => { if (!document.hidden) syncSoon(); }, 60000);
+
+  async function joinList({ origin, secret, key }) {
+    if (origin !== location.origin) { toast(`Open that sync link at ${origin}`, 5000); return; }
+    if (shared?.secret === secret) { toast(await syncNow() ? 'Already synced' : 'Could not reach the shared list', 3000); return; }
+    let found;
+    try { found = await fetchList({ secret, key }); } catch { toast('Could not open the shared list: is the sync link complete?', 5000); return; }
+    if (!found.list) { toast('That sync link has no list yet. On the device you copied it from, open the app and try again', 6000); return; }
+    // joining uploads this browser's machines too, so a stranger's link must not do it silently
+    const n = machines.length;
+    if (n && !confirm(`This browser already has ${n} machine${n > 1 ? 's' : ''}. Joining shares ${n > 1 ? 'them' : 'it'} with everyone who has this sync link, and they can control ${n > 1 ? 'them' : 'it'}. Only continue if the link is your own.`)) return;
+    shared = { secret, key, base: [] };
+    storeMachines();
+    toast(await syncNow() ? 'Synced: this browser now uses the shared list' : 'Joined, but the list could not be loaded yet', 4000);
+  }
+
+  // Opening a pairing link (…/#pair=… or …/#token=…) adds that machine; a sync link (…/#sync=…) joins that list.
   {
     const h = new URLSearchParams(location.hash.slice(1));
-    if (h.get('machines')) {
-      const list = parseListLink(location.href);
-      list?.forEach(upsertMachine);
+    if (h.get('sync')) {
+      const link = parseSyncLink(location.href);
       history.replaceState(null, '', location.pathname);
-      setTimeout(() => toast(list ? `Added ${list.length} machine${list.length > 1 ? 's' : ''}` : 'That machine list link is incomplete: copy it again', 4000), 300);
+      setTimeout(() => joinList(link), 0); // once the rest of the app is set up
     } else if (h.get('pair') || h.get('token')) {
       const added = upsertMachine(parseLink(location.href));
       history.replaceState(null, '', location.pathname);
@@ -238,7 +357,11 @@
   const conns = new Map(); // machine id -> Conn
   function syncConns() {
     for (const m of machines) if (!conns.has(m.id)) conns.set(m.id, new Conn(m));
-    for (const [id, c] of conns) if (!machines.find((m) => m.id === id)) { c.close(); conns.delete(id); }
+    for (const [id, c] of conns) if (!machines.find((m) => m.id === id)) {
+      conns.delete(id);
+      // removed: first tell it to stop pushing to this phone, then give that a moment to go out
+      unsharePush(c).catch(() => {}).finally(() => setTimeout(() => c.close(), 500));
+    }
   }
 
   // ---------- notifications ----------
@@ -426,7 +549,7 @@
     dlg.showModal();
   }
   $('#mdLink').addEventListener('input', (e) => {
-    if (parseListLink(e.target.value)) return; // a whole list: Save adds them all
+    if (parseSyncLink(e.target.value)) return; // Save joins that list
     const p = parseLink(e.target.value);
     if (!p) return;
     $('#mdUrl').value = p.url || p.relay;
@@ -447,13 +570,10 @@
   dlg.addEventListener('close', () => {
     const v = dlg.returnValue;
     if (v === 'delete' && editing && confirm(`Remove ${editing.name || editing.url}?`)) {
-      const c = conns.get(editing.id);
-      if (c) unsharePush(c); // stop this machine pushing to this phone
       machines = machines.filter((x) => x !== editing);
-    } else if (v === 'save' && !editing && parseListLink($('#mdLink').value)) {
-      const list = parseListLink($('#mdLink').value);
-      list.forEach(upsertMachine);
-      toast(`Added ${list.length} machine${list.length > 1 ? 's' : ''}`);
+    } else if (v === 'save' && !editing && parseSyncLink($('#mdLink').value)) {
+      joinList(parseSyncLink($('#mdLink').value));
+      return;
     } else if (v === 'save') {
       let info;
       try { info = readForm(); } catch { toast('Invalid URL'); return; }
@@ -468,6 +588,7 @@
       const origin = info.url || info.relay;
       if (location.protocol === 'https:' && origin.startsWith('http:')) toast('This app is on https; the machine must be https too', 6000);
     } else {
+      syncSoon(); // changes from other devices waited while this was open
       return;
     }
     saveMachines();
@@ -483,6 +604,7 @@
     const open = menu.hidden;
     document.querySelectorAll('.menu').forEach((x) => (x.hidden = true));
     menu.hidden = !open;
+    $('[data-act="unsync"]').hidden = !shared;
   }));
   document.addEventListener('click', () => document.querySelectorAll('.menu').forEach((x) => (x.hidden = true)));
 
@@ -504,10 +626,21 @@
         toast(`Push subscription failed: ${err.message}`, 6000);
       }
     }
-    if (act === 'copylist') {
-      if (!machines.length) { toast('Add a machine first'); return; }
-      if (await copyText(listLink(), document.body)) toast('Copied. Open the link in your other browser. It controls all these machines: keep it like a password', 7000);
-      else toast('Could not copy the link', 3500);
+    if (act === 'sync') {
+      const own = machines.find((m) => m.relay === location.origin);
+      if (!shared && !own) { toast(machines.length ? 'Sync needs the app opened from your relay' : 'Add a machine first', 4000); return; }
+      if (!shared) { shared = { secret: E2E.newSecret(), key: own.key || '', base: [] }; storeMachines(); }
+      const copied = await copyText(syncLink(), document.body); // first: iPhones only allow it right after the tap
+      const saved = await syncNow();
+      if (!copied) toast('Could not copy the link', 3500);
+      else if (!saved) toast('Link copied, but the list is not on the relay yet: check the connection and tap again', 6000);
+      else toast('Sync link copied. Open it once in your other browser. It controls all your machines: keep it like a password', 7000);
+    }
+    if (act === 'unsync') {
+      if (!confirm('Stop syncing in this browser? It keeps its current machines; your other devices stay synced.')) return;
+      shared = null;
+      storeMachines();
+      toast('This browser no longer syncs');
     }
     if (act === 'reorder') {
       if (machines.length < 2) { toast('Add another machine first'); return; }
@@ -1477,6 +1610,7 @@
   document.addEventListener('visibilitychange', () => {
     if (browserOn && view.conn) view.conn.send({ type: 'browser', on: !document.hidden });
     if (!document.hidden) for (const c of conns.values()) if (c.state === 'offline' || c.ws?.readyState > 1) c.reconnectNow();
+    if (!document.hidden) syncSoon();
   });
 
   // ---------- service worker (installable PWA, notification clicks) ----------
@@ -1491,6 +1625,7 @@
 
   // ---------- start ----------
   syncConns();
+  syncSoon();
   renderHome();
   // opened from a notification: /?open=<machine>|<target>
   const o = new URLSearchParams(location.search).get('open');

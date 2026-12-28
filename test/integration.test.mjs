@@ -369,39 +369,141 @@ t('PWA at phone size: pair link → Needs you inbox → answer with a key button
     await plus('beta');
     await page.waitForFunction(() => /\nonly-one/.test(document.querySelector('#term')?.textContent), { timeout: 10000 });
     assert.equal(await page.$eval('#newDlg', (d) => d.open), false);
-    // ⋯ → Copy list: the link gives a fresh browser the same machines, all online
-    await page.goto(`${relay}/?third`);
-    const link = await page.evaluate(async () => {
-      let got = '';
-      navigator.clipboard.writeText = async (x) => { got = x; };
-      document.querySelector('[data-act="copylist"]').click();
-      await new Promise((r) => setTimeout(r, 200));
-      return got;
-    });
-    assert.ok(link.startsWith(`${relay}/#machines=`));
-    const online = () => {
-      const on = [...document.querySelectorAll('#homeList .card')].filter((c) => c.querySelector('.dot.online')).map((c) => c.querySelector('.mname').textContent);
-      return on.includes('alpha') && on.includes('beta') && on.length === 2;
+  } finally {
+    await browser.close();
+  }
+}, { skip: chromeBin ? false : 'no Chrome/Chromium' });
+
+t('shared list endpoint: relay key, revisions, size limit', async () => {
+  const room = crypto.randomBytes(16).toString('hex');
+  const call = (method, headers = {}, body, r = room) => fetch(`${relay}/list?room=${r}`, { method, body, headers: { 'x-relay-key': RELAY_KEY, ...headers } });
+  assert.equal((await call('GET', { 'x-relay-key': 'wrong' })).status, 401);
+  assert.equal((await call('PUT', { 'x-relay-key': 'wrong', 'x-rev': '0' }, 'x')).status, 401);
+  assert.equal((await call('GET', {}, undefined, 'nope')).status, 400);
+  assert.equal((await call('GET')).headers.get('x-rev'), '0');
+  assert.equal((await call('PUT', { 'x-rev': '0' }, 'one')).headers.get('x-rev'), '1');
+  assert.equal((await call('PUT', { 'x-rev': '0' }, 'stale')).status, 409);
+  assert.equal((await call('PUT', {}, 'no revision')).status, 409);
+  assert.equal((await call('PUT', { 'x-rev': '1' }, 'x'.repeat(65 * 1024))).status, 413);
+  const got = await call('GET');
+  assert.equal(got.headers.get('x-rev'), '1');
+  assert.equal(await got.text(), 'one');
+  // of several saves based on the same revision exactly one wins
+  const race = await Promise.all(['a', 'b', 'c', 'd'].map((x) => call('PUT', { 'x-rev': '1' }, x)));
+  assert.deepEqual(race.map((x) => x.status).sort(), [200, 409, 409, 409]);
+});
+
+t('one machine list on all devices through the sync link', async () => {
+  const puppeteer = (await import('puppeteer-core')).default;
+  const browser = await puppeteer.launch({ executablePath: chromeBin, headless: true, args: ['--no-sandbox'], userDataDir: path.join(TMP, 'chrome-sync') });
+  try {
+    const device = async (url) => {
+      const pg = await (await browser.createBrowserContext()).newPage();
+      pg.dialogs = [];
+      pg.accept = true;
+      pg.on('dialog', (d) => { pg.dialogs.push(d.message()); pg.accept ? d.accept() : d.dismiss(); });
+      await pg.goto(url);
+      return pg;
     };
-    const laptop = await (await browser.createBrowserContext()).newPage();
-    await laptop.goto(link);
-    await laptop.waitForFunction(online, { timeout: 15000 });
-    assert.equal(await laptop.evaluate(() => location.hash), ''); // secrets don't stay in the address bar
-    // pasting it into ＋ Machine works too (an installed app has its own storage), without duplicates
-    const paste = async (pg) => {
-      await pg.click('#addMachineBtn');
-      await pg.$eval('#mdLink', (i, v) => { i.value = v; i.dispatchEvent(new Event('input')); }, link);
-      await pg.click('#machineForm [value="save"]');
-      await pg.waitForFunction(online, { timeout: 15000 });
+    const saved = (pg) => pg.evaluate(() => JSON.parse(localStorage.getItem('machines') || '[]'));
+    const names = async (pg) => (await saved(pg)).map((m) => m.name || '?').join();
+    const online = (pg, n) => pg.waitForFunction((k) => document.querySelectorAll('#homeList .dot.online').length === k, { timeout: 15000 }, n);
+    const wake = (pg) => pg.evaluate(() => window.dispatchEvent(new Event('online'))); // = the periodic sync
+    const shows = (pg, want) => until(async () => { await wake(pg); await sleep(300); return (await names(pg)) === want; }, 10000, `list ${want}`);
+    const act = (pg, a) => pg.evaluate((x) => document.querySelector(`[data-act="${x}"]`).click(), a);
+    const syncLink = async (pg) => {
+      await pg.evaluate(() => { window.copied = ''; navigator.clipboard.writeText = async (x) => { window.copied = x; }; });
+      await act(pg, 'sync');
+      await pg.waitForFunction(() => window.copied && /Sync link copied/.test(document.querySelector('#toast').textContent), { timeout: 10000 });
+      return pg.evaluate(() => window.copied);
     };
-    await paste(laptop);
-    const app = await (await browser.createBrowserContext()).newPage();
-    await app.goto(relay);
-    await paste(app);
-    // a cut-off link adds nothing
-    const bad = await (await browser.createBrowserContext()).newPage();
-    await bad.goto(link.slice(0, -20));
-    assert.equal(await bad.evaluate(() => document.querySelectorAll('#homeList .card').length), 0);
+    const fill = async (pg, values, button) => {
+      await pg.waitForFunction(() => document.querySelector('#machineDlg').open);
+      await pg.evaluate((v) => { for (const [k, x] of Object.entries(v)) { const i = document.querySelector(k); i.value = x; i.dispatchEvent(new Event('input')); } }, values);
+      await pg.evaluate((b) => document.querySelector(`#machineForm [value="${b}"]`).click(), button);
+    };
+    const edit = (pg, i) => pg.evaluate((n) => document.querySelectorAll('#homeList [title="Edit"]')[n].click(), i);
+    const linkA = `${relay}/#pair=${secretA}&k=${RELAY_KEY}`, linkB = `${relay}/#pair=${secretB}&k=${RELAY_KEY}`;
+
+    const phoneTab = await device(linkA);
+    await online(phoneTab, 1);
+    await edit(phoneTab, 0);
+    await fill(phoneTab, { '#mdName': 'A' }, 'save');
+    const link = await syncLink(phoneTab);
+    assert.match(link, /#sync=/);
+
+    // a fresh browser gets the list by opening the link once, without a question
+    const pc = await device(link);
+    await online(pc, 1);
+    assert.equal(await names(pc), 'A');
+    assert.equal(await pc.evaluate(() => location.hash), '');
+    assert.deepEqual(pc.dialogs, []);
+
+    // add on one, appears on the other, with a live connection
+    await pc.evaluate(() => document.querySelector('#addMachineBtn').click());
+    await fill(pc, { '#mdLink': linkB, '#mdName': 'B' }, 'save');
+    await shows(pc, 'A,B');
+    await shows(phoneTab, 'A,B');
+    await online(phoneTab, 2);
+    // reorder on the phone while the PC renames: both survive
+    await Promise.all([
+      (async () => { await act(phoneTab, 'reorder'); await phoneTab.waitForSelector('#homeList [title="Move down"]'); await phoneTab.evaluate(() => document.querySelector('#homeList [title="Move down"]').click()); })(),
+      (async () => { await edit(pc, 0); await fill(pc, { '#mdName': 'A2' }, 'save'); })(),
+    ]);
+    await shows(phoneTab, 'B,A2');
+    await shows(pc, 'B,A2');
+    // a change made offline is merged later, not lost, and doesn't undo others
+    await pc.setOfflineMode(true);
+    await edit(pc, 0);
+    await fill(pc, { '#mdName': 'B2' }, 'save');
+    await sleep(500);
+    await phoneTab.evaluate(() => [...document.querySelectorAll('#homeList button')].find((b) => b.textContent === 'Done').click());
+    await phoneTab.waitForSelector('#homeList [title="Edit"]');
+    await edit(phoneTab, 1);
+    await fill(phoneTab, {}, 'delete');
+    await shows(phoneTab, 'B');
+    await pc.setOfflineMode(false);
+    await shows(pc, 'B2');
+    await shows(phoneTab, 'B2');
+    // after a reload the list is still there
+    await pc.reload();
+    await online(pc, 1);
+
+    // a browser with its own machines is asked first; refusing shares and changes nothing
+    const other = await device(linkA);
+    await online(other, 1);
+    other.accept = false;
+    await other.evaluate(() => document.querySelector('#addMachineBtn').click());
+    await fill(other, { '#mdLink': link }, 'save');
+    await until(() => other.dialogs.length === 1, 10000, 'join question');
+    await sleep(500);
+    assert.equal((await saved(other)).length, 1);
+    await wake(phoneTab); await sleep(500);
+    assert.equal(await names(phoneTab), 'B2');
+    // accepting merges both lists
+    other.accept = true;
+    await other.evaluate(() => document.querySelector('#addMachineBtn').click());
+    await fill(other, { '#mdLink': link }, 'save');
+    await until(async () => (await saved(other)).length === 2, 10000, 'merged');
+    await until(async () => { await wake(phoneTab); await sleep(300); return (await saved(phoneTab)).length === 2; }, 10000, 'merged on the phone');
+
+    // "stop syncing" keeps the machines here and leaves the others alone
+    await act(other, 'unsync');
+    await edit(other, 0);
+    await fill(other, {}, 'delete');
+    await until(async () => (await saved(other)).length === 1, 5000, 'removed locally');
+    await wake(phoneTab); await sleep(500);
+    assert.equal((await saved(phoneTab)).length, 2);
+    // an incomplete link joins nothing
+    const bad = await device(link.replace(/#sync=.{6}/, '#sync=AAAAAA'));
+    await bad.waitForFunction(() => /no list yet/.test(document.querySelector('#toast').textContent), { timeout: 10000 });
+    assert.equal(await bad.evaluate(() => JSON.parse(localStorage.getItem('shared') || 'null')), null);
+
+    // the relay holds ciphertext only
+    const { room } = await globalThis.E2E.derive(new URLSearchParams(new URL(link).hash.slice(1)).get('sync'));
+    const raw = Buffer.from(await (await fetch(`${relay}/list?room=${room}`, { headers: { 'x-relay-key': RELAY_KEY } })).arrayBuffer());
+    assert.ok(raw.length > 100);
+    for (const x of [secretA, secretB, 'machines', 'B2']) assert.equal(raw.includes(x), false);
   } finally {
     await browser.close();
   }
