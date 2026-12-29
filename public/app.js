@@ -1483,10 +1483,6 @@
     const c = view.conn;
     if (!c) return;
     if (act === 'newwindow') newWindow(c);
-    if (act === 'newagent') {
-      if (!c.agentCmd) toast('Set AGENT_CMD on that machine first');
-      else newAgent(c);
-    }
     if (act === 'renamewindow' && view.target) {
       const cur = c.targets.find((t) => t.id === view.target)?.name || '';
       const name = prompt(`Rename ${view.target} on ${c.label}\n(empty = name it after its Claude session again)`, cur);
