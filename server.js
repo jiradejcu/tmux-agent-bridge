@@ -183,7 +183,7 @@ const validTarget = (t) => typeof t === 'string' && /^[\w.\-]+:\d+$/.test(t);
 // leaked onto the screen as "\00147 34 26").
 const MARK = `@@tab-info-${crypto.randomBytes(6).toString('hex')}@@`;
 const JOIN = `@@tab-joined-${crypto.randomBytes(6).toString('hex')}@@`;
-const INFO = MARK + '#{pane_width} #{pane_height} #{cursor_x} #{cursor_y} #{window_width} #{window_height} #{alternate_on} #{mouse_any_flag} #{mouse_sgr_flag}';
+const INFO = MARK + '#{pane_width} #{pane_height} #{cursor_x} #{cursor_y} #{window_width} #{window_height} #{alternate_on} #{mouse_any_flag} #{mouse_sgr_flag} #{cursor_flag}';
 async function capture(target) {
   const S = `-${cfg.historyLines}`;
   const { stdout } = await tmux(
@@ -194,12 +194,12 @@ async function capture(target) {
   );
   const cut = stdout.lastIndexOf(MARK), mid = stdout.lastIndexOf(JOIN, cut);
   if (cut < 0 || mid < 0) throw new Error('tmux info line missing');
-  const [w, h, cx, cy, ww, wh, alt, mouse, sgr] = stdout.slice(cut + MARK.length).trim().split(' ').map(Number);
+  const [w, h, cx, cy, ww, wh, alt, mouse, sgr, cur] = stdout.slice(cut + MARK.length).trim().split(' ').map(Number);
   // history + every row of the screen, blank ones too: the phone lays the screen out
   // like a terminal, so after `clear`/`reset` the prompt is at the top, not under old output
   const ansi = stdout.slice(0, mid).replace(/\n$/, '');
   const text = stdout.slice(mid + JOIN.length + 1, cut).replace(/\s+$/, '');
-  return { ansi, text, w, h, cx, cy, ww, wh, alt: !!alt, mouse: !!mouse, sgr: !!sgr };
+  return { ansi, text, w, h, cx, cy, ww, wh, alt: !!alt, mouse: !!mouse, sgr: !!sgr, cur: !!cur };
 }
 
 async function sendText(target, text, enter = true) {
@@ -386,6 +386,10 @@ class Watcher {
       this.choices = choices(text);
       this.broadcast(this.paneMsg());
       overviewSoon();
+    } else if (cap.cx !== this.cap.cx || cap.cy !== this.cap.cy || cap.cur !== this.cap.cur) {
+      // only the cursor moved (←/→ in a prompt)
+      this.cap = cap;
+      this.broadcast(this.paneMsg());
     }
     // "activity" ignores blinking glyphs (Claude Code blinks ● on a tool call waiting for permission)
     const act = activity(text);
@@ -404,7 +408,7 @@ class Watcher {
   }
   paneMsg() {
     const c = this.cap || { ansi: '', w: 0, h: 0 };
-    return { type: 'pane', target: this.target, text: c.ansi, ansi: true, w: c.w, h: c.h, cx: c.cx, cy: c.cy, alt: c.alt, mouse: c.mouse, choices: this.choices || [] };
+    return { type: 'pane', target: this.target, text: c.ansi, ansi: true, w: c.w, h: c.h, cx: c.cx, cy: c.cy, cur: c.cur, alt: c.alt, mouse: c.mouse, choices: this.choices || [] };
   }
   setStatus(s) {
     if (s === this.status) return;

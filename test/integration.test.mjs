@@ -419,6 +419,40 @@ t('Live on a computer: Esc, Tab etc. reach the pane wherever the focus is', asyn
   }
 }, { skip: chromeBin ? false : 'no Chrome/Chromium' });
 
+t('the cursor is drawn on its cell and follows moves without new output', async () => {
+  const puppeteer = (await import('puppeteer-core')).default;
+  const browser = await puppeteer.launch({ executablePath: chromeBin, headless: true, args: ['--no-sandbox'], userDataDir: path.join(TMP, 'chrome-cursor') });
+  try {
+    // cat with echo off: what we print is the screen, escape sequences move the cursor
+    tmux(sockA, 'new-window', '-d', '-t', 'agent', '-n', 'curs', `stty raw -echo; printf 'ab\\033[31mcd\\033[0mef \\342\\224\\200\\342\\224\\200 z'; cat`);
+    const page = await browser.newPage();
+    await page.setViewport({ width: 800, height: 700 });
+    await page.goto(`${relay}/#pair=${secretA}&k=${RELAY_KEY}`);
+    const row = await page.waitForFunction(() => [...document.querySelectorAll('#homeList .agent')].find((r) => r.textContent.includes('curs')), { timeout: 15000 });
+    await row.click();
+    const col = () => page.evaluate(() => {
+      const c = document.querySelector('#cursor'), l = document.querySelector('#cursorLine');
+      if (!c || !l) return null;
+      const s = getComputedStyle(c, '::before'), w = parseFloat(s.width);
+      return (c.getBoundingClientRect().left + parseFloat(s.left) - l.getBoundingClientRect().left) / w;
+    });
+    let seen;
+    const at = (n) => until(async () => { seen = await col(); return seen !== null && Math.abs(seen - n) < 0.15; }, 8000, `cursor at ${n}`).catch((e) => { throw new Error(`${e.message}, seen ${seen}`); });
+    const send = (s) => tmux(sockA, 'send-keys', '-t', 'agent:curs', '-l', s);
+    await at(11);
+    send('\x1b[4G'); await at(3);   // inside the colored run
+    send('\x1b[9G'); await at(8);   // inside box drawing
+    send('\x1b[21G'); await at(20); // past the end of the text
+    if (process.env.SHOT) await page.screenshot({ path: `${process.env.SHOT}-cursor.png` });
+    send('\x1b[?25l');
+    await page.waitForFunction(() => !document.querySelector('#cursor'), { timeout: 8000 });
+    send('\x1b[?25h'); await at(20);
+  } finally {
+    await browser.close();
+    try { tmux(sockA, 'kill-window', '-t', 'agent:curs'); } catch {}
+  }
+}, { skip: chromeBin ? false : 'no Chrome/Chromium' });
+
 t('shared list endpoint: relay key, revisions, size limit', async () => {
   const room = crypto.randomBytes(16).toString('hex');
   const call = (method, headers = {}, body, r = room) => fetch(`${relay}/list?room=${r}`, { method, body, headers: { 'x-relay-key': RELAY_KEY, ...headers } });

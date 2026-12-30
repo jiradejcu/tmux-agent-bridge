@@ -923,11 +923,43 @@
       mark(lines - m.h, 'screenTop');
     }
     term.innerHTML = html;
+    if (m.cur !== false && m.cx != null) drawCursor(Math.min(m.cx, m.w - 1)); // false: the app hides it
     // reading history: keep the same lines in view as new output arrives below
     if (pinned) { toLatest(); unseen = false; }
     else { termTo(term.scrollHeight - term.clientHeight - gap); unseen = true; }
     view.jumpToBottom = false;
     showJump();
+  }
+  // Put the cursor block on column `col` of the marked line: an empty element before the
+  // character there, so it sits right whatever font draws the line. tmux trims blanks at
+  // the end of a row; past the text the block is moved right by the missing cells.
+  const ZERO = /^[\p{Mn}\p{Me}\u200B-\u200D]/u;
+  function drawCursor(col) {
+    const line = term.querySelector('#cursorLine');
+    if (!line) return;
+    const cur = el('span', { id: 'cursor' });
+    const walk = document.createTreeWalker(term, NodeFilter.SHOW_TEXT);
+    walk.currentNode = line;
+    let x = 0, last = line;
+    const place = (gap, wide) => { cur.style.setProperty('--gap', gap); if (wide) cur.classList.add('wide'); };
+    for (let n; (n = walk.nextNode());) {
+      const pin = n.parentElement.closest('i'); // a pinned symbol may be scaled: stay outside it
+      const from = x;
+      let i = 0;
+      for (const ch of n.data) {
+        const w = ch === '\n' || ZERO.test(ch) ? 0 : WIDE.test(ch) ? 2 : 1;
+        if (ch === '\n' || (w && x + w > col)) {
+          if (pin) { place(x - from, w === 2); pin.before(cur); }
+          else { place(ch === '\n' ? col - x : 0, w === 2); n.splitText(i).before(cur); }
+          return;
+        }
+        x += w;
+        i += ch.length;
+      }
+      last = pin || n;
+    }
+    place(col - x);
+    last.after(cur);
   }
   function showJump() {
     jumpBtn.hidden = pinned && !unseen && appUp <= 0;

@@ -131,6 +131,13 @@ header {
 /* box drawing runs: scaled to their cells (--bx, measured) and to the full line height
    so │ joins up between rows */
 #term i.b { transform-origin: 0 50%; transform: scale(var(--bx, 1), 1.32); }
+/* the terminal's cursor: a see-through block over its cell, taking no space in the line */
+#cursor { position: relative; pointer-events: none; }
+#cursor::before {
+  content: ""; position: absolute; left: calc(var(--gap, 0) * 1ch); top: 0; width: 1ch; height: 1.3em;
+  background: var(--tfg); opacity: .55; border-radius: 1px;
+}
+#cursor.wide::before { width: 2ch; }
 /* links: tap to copy or open; the padding only makes the row easier to hit */
 #term .lnk { text-decoration: underline; text-decoration-color: var(--accent); text-underline-offset: 2px; cursor: pointer; padding: 5px 0; }
 #linkUrl { font: 14px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; overflow-wrap: anywhere; max-height: 40dvh; overflow: auto; padding: 4px; -webkit-user-select: text; user-select: text; }
