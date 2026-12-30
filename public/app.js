@@ -1343,17 +1343,41 @@
     }
     msg.value = SENTINEL;
   }
-  const HW_KEYS = { ArrowUp: 'Up', ArrowDown: 'Down', ArrowLeft: 'Left', ArrowRight: 'Right', Escape: 'Escape', Tab: 'Tab', PageUp: 'PageUp', PageDown: 'PageDown', Home: 'Home', End: 'End' };
-  msg.addEventListener('keydown', (e) => {
-    if (live) {
-      let k = HW_KEYS[e.key];
-      if (e.key === 'Tab' && e.shiftKey) k = 'BTab';
-      if (e.ctrlKey && /^[a-z]$/i.test(e.key)) k = `C-${e.key.toLowerCase()}`;
-      if (e.key === 'Backspace' && msg.value === SENTINEL) k = 'BSpace';
-      if (e.key === 'Enter' && !e.isComposing) k = 'Enter';
-      if (k) { e.preventDefault(); view.conn?.send({ type: 'key', key: k }); }
-      return;
+  const HW_KEYS = { ArrowUp: 'Up', ArrowDown: 'Down', ArrowLeft: 'Left', ArrowRight: 'Right', Escape: 'Escape', Tab: 'Tab', PageUp: 'PageUp', PageDown: 'PageDown', Home: 'Home', End: 'End', Delete: 'DC', Backspace: 'BSpace', Enter: 'Enter' };
+  // the tmux key for a hardware key press; null = leave it to the browser (typed text arrives as input)
+  function hwKey(e) {
+    if (e.metaKey || e.getModifierState('AltGraph')) return null;
+    const ctrl = e.ctrlKey || mods.ctrl, alt = e.altKey || mods.alt;
+    const named = HW_KEYS[e.key];
+    if (named) {
+      if (named === 'Tab') return e.ctrlKey || e.altKey ? null : e.shiftKey ? 'BTab' : 'Tab';
+      // Ctrl + these has no plain terminal code: send the key itself
+      const c = ctrl && !['Enter', 'BSpace', 'Escape'].includes(named);
+      return `${c ? 'C-' : ''}${alt ? 'M-' : ''}${named}`;
     }
+    // Ctrl+Shift+letter stays with the browser (paste as text, dev tools)
+    if (!(e.ctrlKey || e.altKey) || (e.ctrlKey && e.shiftKey) || !/^[a-z]$/i.test(e.key)) return null;
+    return `${ctrl ? 'C-' : ''}${alt ? 'M-' : ''}${e.key.toLowerCase()}`;
+  }
+  // Live takes keys from the whole page, not just the message box: after a click on the
+  // terminal or a button, Esc and Tab must still reach the pane
+  document.addEventListener('keydown', (e) => {
+    if (!live || !view.conn || $('#session').hidden || e.isComposing || e.keyCode === 229) return;
+    if (document.querySelector('dialog[open]')) return;
+    if (e.target !== msg && e.target.closest?.('input, textarea, select')) return; // URL bar, "Type into page"
+    if (e.ctrlKey && e.key.toLowerCase() === 'c' && !getSelection().isCollapsed && document.activeElement !== msg) return; // copy
+    const k = hwKey(e);
+    if (k) {
+      e.preventDefault();
+      e.stopPropagation();
+      view.conn.send({ type: 'key', key: k });
+      setMod('ctrl', false); setMod('alt', false);
+    } else if (e.key.length !== 1 || e.ctrlKey || e.altKey || e.metaKey) return;
+    // a typed character lands in the box, and goes out from there
+    if (document.activeElement !== msg) msg.focus({ preventScroll: true });
+  }, true);
+  msg.addEventListener('keydown', (e) => {
+    if (live) return;
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && matchMedia('(pointer:fine)').matches) {
       e.preventDefault();
       $('#chat').requestSubmit();

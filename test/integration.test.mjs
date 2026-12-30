@@ -374,6 +374,51 @@ t('PWA at phone size: pair link → Needs you inbox → answer with a key button
   }
 }, { skip: chromeBin ? false : 'no Chrome/Chromium' });
 
+t('Live on a computer: Esc, Tab etc. reach the pane wherever the focus is', async () => {
+  const puppeteer = (await import('puppeteer-core')).default;
+  const browser = await puppeteer.launch({ executablePath: chromeBin, headless: true, args: ['--no-sandbox'], userDataDir: path.join(TMP, 'chrome-live') });
+  const file = path.join(TMP, 'live-keys');
+  try {
+    tmux(sockA, 'new-window', '-d', '-t', 'agent', '-n', 'livekeys', `stty raw -echo; printf live-ready; cat > ${file}`);
+    const page = await browser.newPage();
+    await page.setViewport({ width: 1280, height: 800 });
+    await page.goto(`${relay}/#pair=${secretA}&k=${RELAY_KEY}`);
+    const row = await page.waitForFunction(() => [...document.querySelectorAll('#homeList .agent')].find((r) => r.textContent.includes('livekeys')), { timeout: 15000 });
+    await row.click();
+    await page.waitForFunction(() => document.querySelector('#term')?.textContent.includes('live-ready'), { timeout: 10000 });
+    let want = '';
+    const got = (bytes, what) => { want += bytes; return until(() => fs.readFileSync(file, 'latin1') === want, 5000, what).catch((e) => { throw new Error(`${e.message}: ${JSON.stringify(fs.readFileSync(file, 'latin1'))}`); }); };
+    const blur = () => page.evaluate(() => document.activeElement.blur());
+    const combo = async (mod, k) => { await page.keyboard.down(mod); await page.keyboard.press(k); await page.keyboard.up(mod); };
+    await page.click('#liveBtn');
+    await page.keyboard.press('Escape'); await got('\x1b', 'Esc in the box');
+    await page.click('#term');
+    await blur();
+    await page.keyboard.press('Escape'); await got('\x1b', 'Esc, no focus');
+    await blur();
+    await page.keyboard.press('Tab'); await got('\t', 'Tab, no focus');
+    await blur();
+    await combo('Shift', 'Tab'); await got('\x1b[Z', 'Shift+Tab');
+    await blur();
+    await page.keyboard.press('x'); await got('x', 'a letter, no focus');
+    await page.keyboard.press('Backspace'); await got('\x7f', 'Backspace');
+    await page.keyboard.press('Delete'); await got('\x1b[3~', 'Delete');
+    await combo('Control', 'u'); await got('\x15', 'Ctrl+u');
+    await combo('Alt', 'b'); await got('\x1bb', 'Alt+b');
+    // after a click on a key button, Enter is Enter and not a second click on it
+    await page.click('[data-k="Tab"]'); await got('\t', 'Tab button');
+    await page.keyboard.press('Enter'); await got('\r', 'Enter after a button');
+    // Live off: keys stay in the browser
+    await page.click('#liveBtn');
+    await page.keyboard.press('Escape');
+    await sleep(500);
+    await got('', 'nothing with Live off');
+  } finally {
+    await browser.close();
+    try { tmux(sockA, 'kill-window', '-t', 'agent:livekeys'); } catch {}
+  }
+}, { skip: chromeBin ? false : 'no Chrome/Chromium' });
+
 t('shared list endpoint: relay key, revisions, size limit', async () => {
   const room = crypto.randomBytes(16).toString('hex');
   const call = (method, headers = {}, body, r = room) => fetch(`${relay}/list?room=${r}`, { method, body, headers: { 'x-relay-key': RELAY_KEY, ...headers } });

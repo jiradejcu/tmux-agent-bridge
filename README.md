@@ -108,6 +108,7 @@ The machine list and secrets live in the app's local storage on your phone.
   Empty message + Send = just Enter.
   **Live** switches it to a raw keyboard: every key goes straight to the pane (typing, Backspace, Enter, arrows) —
   for shells, editors, `less`, or editing the agent's input in place.
+  On a computer, Esc, Tab, arrows, Ctrl/Alt + letter etc. go to the pane wherever the focus is on the session page.
 - **Images**: the picture button next to the box, or paste an image into the box. The phone shrinks big photos
   (2000 px, JPEG), the bridge saves the file in `UPLOAD_DIR` (owner-only, files older than 7 days are deleted) and
   its path lands in the box: add a message and Send, and the agent opens the file. For Claude Code, add that folder to
