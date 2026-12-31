@@ -86,8 +86,7 @@ UNIT
 Description=Check GitHub for tmux-agent-bridge updates every hour
 
 [Timer]
-OnBootSec=10min
-OnUnitActiveSec=1h
+OnCalendar=hourly
 RandomizedDelaySec=10min
 Persistent=true
 
@@ -99,7 +98,9 @@ UNIT
     systemctl --user disable --now tab-update.timer 2>/dev/null || true
     say "Auto-update is off (AUTO_UPDATE=0)"
   else
-    systemctl --user enable --now tab-update.timer >/dev/null 2>&1
+    systemctl --user enable tab-update.timer >/dev/null 2>&1
+    # restart, not just start: a timer that is already on must pick up its new schedule
+    systemctl --user restart tab-update.timer
     say "Auto-update is on: checks GitHub every hour (journalctl --user -u tab-update)"
   fi
 }
