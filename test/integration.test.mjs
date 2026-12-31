@@ -55,6 +55,7 @@ function startBridge(name, sock, secret, extra = {}) {
       IDLE_MS: '700', PROMPT_MS: '300', POLL_MS: '150', BG_POLL_MS: '250',
       CHROME_URL: 'http://127.0.0.1:1', PUSH_FILE: path.join(TMP, `${name}-push.json`), NTFY_URL: '',
       UPLOAD_DIR: path.join(TMP, `${name}-uploads`), AGENT_CMD: 'echo only-one',
+      CLAUDE_CONFIG_DIR: path.join(TMP, 'claude'),
       ...extra,
     },
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -371,6 +372,85 @@ t('PWA at phone size: pair link → Needs you inbox → answer with a key button
     assert.equal(await page.$eval('#newDlg', (d) => d.open), false);
   } finally {
     await browser.close();
+  }
+}, { skip: chromeBin ? false : 'no Chrome/Chromium' });
+
+t('copy text: a prompt the agent wrote, its whole message, and a shell\'s scrollback', async () => {
+  const puppeteer = (await import('puppeteer-core')).default;
+  const browser = await puppeteer.launch({ executablePath: chromeBin, headless: true, args: ['--no-sandbox'], userDataDir: path.join(TMP, 'chrome-copy') });
+  try {
+    // a fake Claude Code: full screen, shows only the end of its message; session files as the real one writes them
+    const prompt = Array.from({ length: 300 }, (_, i) => `บรรทัด line ${i + 1} ${'word '.repeat(20)}`.trim()).join('\n') + '\n\n```js\ninner();\n```\nlast line';
+    const quote = `quoted prompt ${'q'.repeat(90)}\nsecond row`;
+    const message = `Here is your prompt:\n\n\`\`\`\`text\n${prompt}\n\`\`\`\`\n\nOr shorter:\n\n${quote.split('\n').map((l) => `> ${l}`).join('\n')}\n\nend of message`;
+    const app = path.join(TMP, 'fake-claude.py');
+    fs.writeFileSync(app, [
+      'import sys, time',
+      'sys.stdout.write("\\x1b[?1049h\\x1b[?1000h\\x1b[?1006h\\x1b[Hlast line\\r\\nend of message"); sys.stdout.flush()',
+      'time.sleep(300)',
+    ].join('\n'));
+    tmux(sockA, 'new-window', '-d', '-t', 'agent', '-n', 'longcopy', `sh -c 'python3 ${app}; true'`);
+    const panePid = tmux(sockA, 'display-message', '-p', '-t', 'agent:longcopy', '#{pane_pid}').trim();
+    const pid = await until(() => Number(execFileSync('pgrep', ['-P', panePid]).toString().trim().split('\n')[0]), 5000, 'fake claude running');
+    const dir = path.join(TMP, 'claude'), proj = path.join(dir, 'projects', '-some-dir');
+    fs.mkdirSync(path.join(dir, 'sessions'), { recursive: true });
+    fs.mkdirSync(proj, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'sessions', `${pid}.json`), JSON.stringify({ pid, sessionId: 'sess-1' }));
+    // a session running somewhere else must not show up
+    fs.writeFileSync(path.join(dir, 'sessions', `${process.pid}.json`), JSON.stringify({ sessionId: 'other' }));
+    fs.writeFileSync(path.join(proj, 'other.jsonl'), JSON.stringify({ type: 'user', message: { content: 'WRONG SESSION' } }));
+    fs.writeFileSync(path.join(proj, 'sess-1.jsonl'), [
+      { type: 'user', message: { content: 'write me a prompt' } },
+      { type: 'assistant', message: { content: [{ type: 'text', text: message }] } },
+    ].map((x) => JSON.stringify(x)).join('\n'));
+
+    const page = await browser.newPage();
+    const errors = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    await page.emulate({ viewport: { width: 390, height: 844, isMobile: true, hasTouch: true, deviceScaleFactor: 2 }, userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Mobile/15E148' });
+    await browser.defaultBrowserContext().overridePermissions(relay, ['clipboard-read', 'clipboard-write', 'clipboard-sanitized-write']);
+    await page.goto(`${relay}/#pair=${secretA}&k=${RELAY_KEY}`);
+    const open = async (name, shows) => {
+      const row = await page.waitForFunction((n) => [...document.querySelectorAll('#homeList .agent')].find((r) => r.textContent.includes(n)), { timeout: 15000 }, name);
+      await row.click();
+      await page.waitForFunction((x) => document.querySelector('#term')?.textContent.includes(x), { timeout: 10000 }, shows);
+    };
+    const menu = async () => { await page.tap('[data-menu="sessMenu"]'); await page.tap('[data-act="copytext"]'); };
+    const items = async () => {
+      await page.waitForFunction(() => document.querySelector('#copyList .citem'), { timeout: 8000 });
+      return page.$$eval('#copyList .citem .chead span', (l) => l.map((s) => s.textContent));
+    };
+    const copied = async (i) => {
+      await (await page.$$('#copyList .citem button'))[i].tap();
+      await page.waitForFunction(() => !document.querySelector('#copyDlg').open, { timeout: 5000 });
+      return page.evaluate(() => navigator.clipboard.readText());
+    };
+    await open('longcopy', 'end of message');
+    // selecting on the screen offers the whole message
+    await page.evaluate(() => getSelection().selectAllChildren(document.querySelector('#term')));
+    await page.waitForFunction(() => !document.querySelector('#copyMore').hidden, { timeout: 3000 });
+    await page.tap('#copyMore');
+    assert.deepEqual(await items(), ['Prompt / code block', 'Prompt / code block', 'Agent, whole message', 'You', 'On screen now']);
+    if (process.env.SHOT) await page.screenshot({ path: `${process.env.SHOT}-copy.png` });
+    assert.equal(await copied(0), prompt); // the ```js block inside stays part of it
+    assert.equal(await page.$eval('#copyMore', (b) => b.hidden), true);
+    await menu(); await items();
+    assert.equal(await copied(1), quote);
+    await menu(); await items();
+    assert.equal(await copied(2), message);
+    // a shell: scrollback beyond the live view, long lines joined
+    await page.tap('#backBtn');
+    tmux(sockA, 'new-window', '-d', '-t', 'agent', '-n', 'shellcopy', `seq 1 1500; echo ${'x'.repeat(200)}; echo shell-end; sleep 300`);
+    await open('shellcopy', 'shell-end');
+    await menu();
+    assert.deepEqual(await items(), ['Everything in this window']);
+    const text = await copied(0);
+    assert.ok(text.startsWith('1\n2\n3\n'), text.slice(0, 40));
+    assert.ok(text.endsWith(`1500\n${'x'.repeat(200)}\nshell-end`), text.slice(-260));
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+    for (const w of ['longcopy', 'shellcopy']) { try { tmux(sockA, 'kill-window', '-t', `agent:${w}`); } catch {} }
   }
 }, { skip: chromeBin ? false : 'no Chrome/Chromium' });
 

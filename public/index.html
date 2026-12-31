@@ -48,6 +48,8 @@
       <button class="ghost menuBtn icon" data-menu="sessMenu" aria-label="Menu">⋯</button>
     </header>
     <div id="sessMenu" class="menu" hidden>
+      <button data-act="copytext">Copy text…</button>
+      <hr>
       <div class="mlabel">Width</div>
       <div class="seg">
         <button data-mode="phone" title="Resize the tmux window to this screen while you look at it">Phone</button>
@@ -96,6 +98,7 @@
 
     <div id="termWrap">
       <main id="term"></main>
+      <button id="copyMore" hidden>Copy whole message</button>
       <button id="jump" hidden aria-label="Jump to latest output">↓</button>
     </div>
 
@@ -150,6 +153,12 @@
       <button data-link="open" class="primary">Open</button>
       <button data-link="copy">Copy link</button>
     </div>
+  </dialog>
+
+  <dialog id="copyDlg" class="sheet">
+    <div class="grab"></div>
+    <div class="section-title">Copy text</div>
+    <div id="copyList"></div>
   </dialog>
 
   <dialog id="newDlg" class="sheet">

@@ -14,6 +14,7 @@ import { EventEmitter } from 'node:events';
 import WebSocket, { WebSocketServer } from 'ws';
 import puppeteer from 'puppeteer-core';
 import { classify, strongPrompt, summary, activity, makeConfig, choices, stripAnsi } from './status.js';
+import { paneMessages } from './transcript.js';
 import { PushStore } from './webpush.js';
 import './public/links.js'; // globalThis.Links, shared with the phone
 
@@ -49,6 +50,7 @@ const cfg = {
   pairSecret: process.env.PAIR_SECRET || '',
   localHttp: process.env.LOCAL_HTTP !== '0',
   name: process.env.MACHINE_NAME || (await run('hostname')).stdout.trim(),
+  claudeDir: process.env.CLAUDE_CONFIG_DIR || path.join(process.env.HOME || '.', '.claude'),
   uploadDir: process.env.UPLOAD_DIR || path.join(process.env.HOME || '.', '.cache/tmux-agent-bridge/uploads'),
 };
 
@@ -200,6 +202,19 @@ async function capture(target) {
   const ansi = stdout.slice(0, mid).replace(/\n$/, '');
   const text = stdout.slice(mid + JOIN.length + 1, cut).replace(/\s+$/, '');
   return { ansi, text, w, h, cx, cy, ww, wh, alt: !!alt, mouse: !!mouse, sgr: !!sgr, cur: !!cur };
+}
+
+// for "Copy text" on the phone: the agent's messages if we can find them, and the pane's
+// text with far more history than the live view (a full-screen app has none: its screen)
+async function copyText(target) {
+  const { stdout: info } = await tmux('display-message', '-p', '-t', target, '#{pane_pid} #{alternate_on}');
+  const [pid, alt] = info.trim().split(' ').map(Number);
+  const [msgs, pane] = await Promise.all([
+    paneMessages(pid, cfg.claudeDir).catch((e) => { console.warn('[copy]', e.message); return []; }),
+    tmux('capture-pane', '-p', '-J', '-t', target, ...(alt ? [] : ['-S', '-5000'])),
+  ]);
+  const text = pane.stdout.replace(/[ \t]+$/gm, '').trim();
+  return { messages: msgs, alt: !!alt, screen: text.slice(-100_000) };
 }
 
 async function sendText(target, text, enter = true) {
@@ -772,6 +787,10 @@ function handleClient(ws) {
           await fullLink(current, { url: m.url, i: Number(m.i), n: Number(m.n) }, (url) => reply({ type: 'fulllink', id: m.id, url }));
           break;
         }
+        case 'copytext': // { id } → { type: 'copytext', id, messages (newest first), screen, alt }
+          if (!current) throw new Error('open an agent first');
+          reply({ type: 'copytext', id: m.id, ...(await copyText(current.target)) });
+          break;
         case 'newwindow': { // { name, startAgent, cmd }: cmd is one of agentCmds, else the first
           // no name: tmux names it after what runs there (the Claude session, see setupAutoRename)
           const name = cleanName(m.name);

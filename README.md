@@ -92,6 +92,8 @@ The machine list and secrets live in the app's local storage on your phone.
   A machine shows **machine offline** when the relay is reachable but that machine's bridge isn't connected.
 - **Terminal**: the pane with its colors. It follows new output; scroll up and it keeps your place
   (↓ jumps back, blue when there's new output). Tap a link to copy or open it, even one wrapped over several rows or cut short with "…" (the bridge widens the window for a moment to read the rest). Long-press to select and copy; the view holds still while you select.
+  For text longer than the screen: ⋯ → **Copy text…** (or **Copy whole message**, shown while you select) lists Claude Code's recent messages in full, each with a Copy button,
+  and the window's text (up to 5000 lines of scrollback for a shell; only the screen for other full-screen apps).
   Pinch to change the text size.
 - **Width** (⋯ menu):
   - **Phone** (default): while you look at a window, the bridge resizes that tmux window to your screen

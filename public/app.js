@@ -965,8 +965,16 @@
     jumpBtn.hidden = pinned && !unseen && appUp <= 0;
     jumpBtn.classList.toggle('new', unseen);
   }
+  const copyMore = $('#copyMore');
+  let copyMoreTimer = null;
   document.addEventListener('selectionchange', () => {
-    if (pendingPane && getSelection().isCollapsed) renderPane(pendingPane);
+    const sel = getSelection();
+    if (pendingPane && sel.isCollapsed) renderPane(pendingPane);
+    // a selection can't grow past the screen of a full-screen app: offer the whole message
+    const more = !sel.isCollapsed && term.contains(sel.anchorNode);
+    clearTimeout(copyMoreTimer); // hide late: touching the button may clear the selection first
+    if (more) copyMore.hidden = false;
+    else copyMoreTimer = setTimeout(() => (copyMore.hidden = true), 400);
   });
   // only a scroll the user makes changes `pinned`
   term.addEventListener('scroll', () => {
@@ -1159,6 +1167,7 @@
         case 'error': toast(m.message, 4000); break;
         case 'uploaded': imageUploaded(m); break;
         case 'fulllink': gotFullLink(m); break;
+        case 'copytext': gotCopyText(m); break;
         case 'browser':
           screenMsg.hidden = !!m.connected;
           if (!m.connected) screenMsg.textContent = m.error || 'Chrome disconnected';
@@ -1264,6 +1273,74 @@
     else { toast('Link copied', 1200); haptic(); }
     linkDlg.close();
   });
+  // ----- copy long text: the agent's messages in full, from the bridge -----
+  const copyDlg = $('#copyDlg'), copyList = $('#copyList');
+  let copyAsk = 0;
+  const copyNote = (text) => copyList.replaceChildren(el('div', { className: 'cnote', textContent: text }));
+  function openCopy() {
+    getSelection().removeAllRanges();
+    const id = ++copyAsk;
+    copyNote('Getting the text…');
+    if (!copyDlg.open) copyDlg.showModal();
+    if (!view.conn?.send({ type: 'copytext', id }, true)) { copyNote('This machine is offline.'); return; }
+    // a bridge from before this feature answers with an error only
+    setTimeout(() => { if (id === copyAsk && copyList.querySelector('.cnote')) copyNote('No answer. The bridge on this machine may need an update: ./install.sh --update'); }, 8000);
+  }
+  // the fenced blocks (``` or ~~~) and longer quotes (> …) in a message, without their marks
+  function textBlocks(text) {
+    const out = [];
+    let fence = null, quote = [];
+    const endQuote = () => {
+      const q = quote.join('\n').trim();
+      if (q.length >= 80) out.push(q);
+      quote = [];
+    };
+    for (const line of text.split('\n')) {
+      const f = line.match(/^(\s*)(`{3,}|~{3,})(.*)$/);
+      if (fence) {
+        // closed by the same mark, at least as long, alone on its line
+        if (f && f[2][0] === fence.mark[0] && f[2].length >= fence.mark.length && !f[3].trim()) {
+          const b = fence.lines.join('\n');
+          if (b.trim()) out.push(b);
+          fence = null;
+        } else fence.lines.push(line.startsWith(fence.indent) ? line.slice(fence.indent.length) : line.trimStart());
+        continue;
+      }
+      const q = line.match(/^\s{0,3}> ?(.*)$/);
+      if (q) { quote.push(q[1]); continue; }
+      endQuote();
+      if (f && !(f[2][0] === '`' && f[3].includes('`'))) fence = { indent: f[1], mark: f[2], lines: [] };
+    }
+    endQuote();
+    return out;
+  }
+  function gotCopyText(m) {
+    if (m.id !== copyAsk || !copyDlg.open) return;
+    const items = m.messages.flatMap((x) => [
+      // a prompt or code the agent wrote for you: on its own, without the talk around it
+      ...(x.who === 'agent' ? textBlocks(x.text).map((b) => ['Prompt / code block', b]) : []),
+      [`${x.who === 'you' ? 'You' : 'Agent, whole message'}${x.cut ? ' (start only: very long)' : ''}`, x.text],
+    ]);
+    if (m.screen) items.push([m.alt ? 'On screen now' : 'Everything in this window', m.screen]);
+    if (!items.length) { copyNote('Nothing to copy here.'); return; }
+    copyList.replaceChildren(...items.map(([who, text]) => {
+      const body = el('div', { className: 'ctext', textContent: text });
+      // tap to unfold; then part of it can be selected
+      body.onclick = () => { if (getSelection().isCollapsed) body.classList.toggle('open'); };
+      const copy = el('button', { textContent: 'Copy', onclick: async () => {
+        if (!(await copyText(text, copyDlg))) { body.classList.add('open'); copy.textContent = 'Could not copy: long-press the text'; return; }
+        haptic();
+        toast('Copied', 1200);
+        copyDlg.close();
+      } });
+      return el('div', { className: 'citem' }, el('div', { className: 'chead' }, el('span', { textContent: who }), copy), body);
+    }));
+    copyDlg.scrollTop = 0;
+  }
+  copyMore.onclick = () => { copyMore.hidden = true; openCopy(); };
+  copyDlg.addEventListener('click', (e) => { if (e.target === copyDlg) copyDlg.close(); });
+  copyDlg.addEventListener('close', () => { copyAsk++; copyList.replaceChildren(); });
+
   // navigator.clipboard needs https; a bridge opened over plain http uses the old way
   async function copyText(text, host) {
     try { await navigator.clipboard.writeText(text); return true; } catch {}
@@ -1538,6 +1615,7 @@
     }
     const c = view.conn;
     if (!c) return;
+    if (act === 'copytext') openCopy();
     if (act === 'newwindow') newWindow(c);
     if (act === 'renamewindow' && view.target) {
       const cur = c.targets.find((t) => t.id === view.target)?.name || '';
