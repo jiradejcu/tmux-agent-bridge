@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { classify, summary, strongPrompt, activity, makeConfig } from '../status.js';
+import { classify, summary, strongPrompt, activity, dialogKey, makeConfig } from '../status.js';
 
 const fx = (name) => fs.readFileSync(new URL(`./fixtures/${name}.txt`, import.meta.url), 'utf8');
 const FURNITURE = /for shortcuts|mode on|esc to|for agents|\/effort|^[─╌\s]*$/;
@@ -80,4 +80,16 @@ test("Claude's own notices (auto-update failed) are not the window's latest line
     '  ? for shortcuts                 ✗ Auto-update failed · Try claude doctor',
   ].join('\n');
   assert.equal(summary(screen, 'idle'), '● Fixed the login redirect and added a test.');
+});
+
+test('dialogKey: same dialog while its cursor, timer or width changes, another for a new question', () => {
+  const text = fx('claude-bash-permission');
+  const key = dialogKey(text);
+  assert.match(key, /ls-la.*Doyouwanttoproceed\?/);
+  assert.equal(dialogKey(text.replace('❯ 1. Yes', '  1. Yes').replace('  2. No', '❯ 2. No')), key);
+  assert.equal(dialogKey(text.replace('● Listing', '  Listing 12s')), key);
+  assert.equal(dialogKey(text.replace('unwanted prompt', 'unwanted\n prompt')), key);
+  assert.notEqual(dialogKey(text.replaceAll('ls -la', 'rm -rf x')), key);
+  const codex = (s) => `Run it? (${s})\n› 1. Yes\n  2. No\nPress enter to confirm or esc to cancel`;
+  assert.equal(dialogKey(codex('9s')), dialogKey(codex('10s')));
 });

@@ -533,6 +533,52 @@ t('the cursor is drawn on its cell and follows moves without new output', async 
   }
 }, { skip: chromeBin ? false : 'no Chrome/Chromium' });
 
+// A dialog in a full-screen app: the screen is blank for a moment after a resize, and a
+// timer above the question keeps changing. Neither may make the phone blink.
+const FAKE_DIALOG = String.raw`
+let n = 0, blank = false;
+const draw = () => blank || process.stdout.write('\x1b[2J\x1b[H' + ['Bash(touch x) ' + n + 's', '', 'Do you want to proceed?', '❯ 1. Yes', '  2. No', '', 'esc to cancel'].join('\r\n'));
+process.stdout.write('\x1b[?1049hready');
+process.stdout.on('resize', () => { if (!n) return; blank = true; process.stdout.write('\x1b[2J'); setTimeout(() => { blank = false; draw(); }, 300); });
+process.stdin.once('data', () => setInterval(() => { n++; draw(); }, 500));
+`;
+t('a prompt on screen does not blink: one resize for its buttons, one "needs you"', async () => {
+  const puppeteer = (await import('puppeteer-core')).default;
+  const file = path.join(TMP, 'dialog.cjs');
+  fs.writeFileSync(file, FAKE_DIALOG);
+  const browser = await puppeteer.launch({ executablePath: chromeBin, headless: true, args: ['--no-sandbox'], userDataDir: path.join(TMP, 'chrome-dialog') });
+  try {
+    tmux(sockA, 'new-window', '-d', '-t', 'agent', '-n', 'dialog', `${process.execPath} ${file}`);
+    const id = `agent:${tmux(sockA, 'display-message', '-p', '-t', 'agent:dialog', '#{window_index}').trim()}`;
+    const page = await browser.newPage();
+    await page.setViewport({ width: 390, height: 844, isMobile: true, hasTouch: true });
+    await page.goto(`${relay}/#pair=${secretA}&k=${RELAY_KEY}`);
+    const row = await page.waitForFunction(() => [...document.querySelectorAll('#homeList .agent')].find((r) => r.textContent.includes('dialog')), { timeout: 15000 });
+    await row.click();
+    await page.waitForFunction(() => document.querySelector('#term').textContent.includes('ready'), { timeout: 10000 });
+    await sleep(1500); // sized to the phone
+    await page.evaluate(() => {
+      const c = document.querySelector('#choices'), s = document.querySelector('#status');
+      window.seen = { shown: [], status: [] };
+      const add = (list, v) => { if (list.at(-1) !== v) list.push(v); };
+      new MutationObserver(() => add(window.seen.shown, !c.hidden)).observe(c, { attributes: true, childList: true });
+      new MutationObserver((ms) => { for (const m of ms) for (const n of m.addedNodes) add(window.seen.status, n.textContent); }).observe(s, { childList: true });
+    });
+    tmux(sockA, 'send-keys', '-t', id, 'Enter');
+    await page.waitForFunction(() => document.querySelector('#status').textContent === 'needs you', { timeout: 10000 });
+    await sleep(4000);
+    const seen = await page.evaluate(() => window.seen);
+    assert.deepEqual(seen.shown, [true], 'quick replies stay');
+    assert.deepEqual(seen.status.slice(seen.status.indexOf('needs you')), ['needs you'], 'status stays');
+    // answered: the buttons go away
+    tmux(sockA, 'respawn-window', '-k', '-t', id, 'cat');
+    await page.waitForFunction(() => document.querySelector('#choices').hidden, { timeout: 10000 });
+  } finally {
+    await browser.close();
+    try { tmux(sockA, 'kill-window', '-t', 'agent:dialog'); } catch {}
+  }
+}, { skip: chromeBin ? false : 'no Chrome/Chromium' });
+
 t('shared list endpoint: relay key, revisions, size limit', async () => {
   const room = crypto.randomBytes(16).toString('hex');
   const call = (method, headers = {}, body, r = room) => fetch(`${relay}/list?room=${r}`, { method, body, headers: { 'x-relay-key': RELAY_KEY, ...headers } });

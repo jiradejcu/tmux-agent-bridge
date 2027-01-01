@@ -430,7 +430,12 @@
   }
 
   // ---------- home view ----------
-  const pill = (status) => el('span', { className: `pill ${status}`, textContent: STATUS_LABEL[status] || status });
+  // the list is rebuilt on every update: start the pulse where the old one was, or it jumps
+  const pill = (status) => {
+    const p = el('span', { className: `pill ${status}`, textContent: STATUS_LABEL[status] || status });
+    if (status === 'waiting') p.style.animationDelay = `-${Math.round(performance.now() % 1400)}ms`; // 1.4s: see @keyframes pulse
+    return p;
+  };
 
   function agentRow(conn, t, showMachine) {
     const row = el('div', { className: 'agent' },
@@ -1122,7 +1127,25 @@
   term.addEventListener('touchend', (e) => { if (pinch && e.touches.length < 2) { pinch = null; setFont(font); toast(`Text ${font}px`, 900); } });
 
   // ----- quick replies for the prompt on screen -----
-  function renderChoices(list = []) {
+  // The row takes height from the terminal, which resizes the tmux window, and the app's
+  // redraw can briefly have no prompt in it. Hiding the row right then would resize it
+  // again, and so on (the whole view blinked): hide it only once the prompt stays away.
+  const CHOICES_HOLD_MS = 1500;
+  let choicesKey = '[]', choicesTimer = null, choicesFor = '';
+  function renderChoices(list = [], hold = true) {
+    const pane = `${view.conn?.m.id}|${view.target}`;
+    if (!list.length && hold && !choicesEl.hidden && pane === choicesFor) {
+      choicesEl.inert = true; // nothing to answer right now: taps must not reach the app
+      choicesTimer ||= setTimeout(() => renderChoices([], false), CHOICES_HOLD_MS);
+      return;
+    }
+    clearTimeout(choicesTimer);
+    choicesTimer = null;
+    choicesEl.inert = false;
+    choicesFor = pane;
+    const key = JSON.stringify(list);
+    if (key === choicesKey) return; // keep the buttons, so a tap in progress isn't lost
+    choicesKey = key;
     choicesEl.replaceChildren(...list.map((c) => el('button', {
       className: c.current ? 'current' : '',
       onclick: () => { view.conn?.send({ type: 'key', keys: c.keys }); haptic(); },

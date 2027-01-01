@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { EventEmitter } from 'node:events';
 import WebSocket, { WebSocketServer } from 'ws';
 import puppeteer from 'puppeteer-core';
-import { classify, strongPrompt, summary, activity, makeConfig, choices, stripAnsi } from './status.js';
+import { classify, strongPrompt, dialogKey, summary, activity, makeConfig, choices, stripAnsi } from './status.js';
 import { paneMessages } from './transcript.js';
 import { PushStore } from './webpush.js';
 import './public/links.js'; // globalThis.Links, shared with the phone
@@ -351,6 +351,7 @@ async function notify(title, body, target) {
 const clients = new Set(); // every connected phone/browser
 
 const FAST_POLL_MS = Number(process.env.FAST_POLL_MS || 40), FAST_FOR_MS = 1500;
+const SETTLE_MS = 1000; // time an app gets to redraw after a resize
 class Watcher {
   constructor(target) {
     this.target = target;
@@ -395,6 +396,7 @@ class Watcher {
     const { text } = cap;
     const now = Date.now();
     const first = this.status === 'unknown';
+    if (this.cap && (cap.w !== this.cap.w || cap.h !== this.cap.h)) this.settleUntil = now + SETTLE_MS;
     if (cap.ansi !== this.cap?.ansi || cap.w !== this.cap?.w || cap.h !== this.cap?.h || cap.mouse !== this.cap?.mouse) {
       this.cap = cap;
       this.text = text;
@@ -406,13 +408,18 @@ class Watcher {
       this.cap = cap;
       this.broadcast(this.paneMsg());
     }
+    // resized: the app is redrawing, so a dialog missing from this capture isn't answered
+    if (this.status === 'waiting' && now < (this.settleUntil || 0)) return;
     // "activity" ignores blinking glyphs (Claude Code blinks ● on a tool call waiting for permission)
     const act = activity(text);
     if (act !== this.act) {
       this.act = act;
       this.lastChange = now;
       // the very first capture isn't "activity"
-      if (!first) this.setStatus('working');
+      // and neither is a timer or the menu cursor moving in the dialog we're waiting on
+      const dialog = strongPrompt(text) ? dialogKey(text) : null;
+      if (!first && !(this.status === 'waiting' && dialog && dialog === this.dialog)) this.setStatus('working');
+      this.dialog = dialog;
     }
     // a dialog footer that stays up for PROMPT_MS is an answer we're waiting for, quiet or not
     if (strongPrompt(text)) this.promptSince ??= now;
@@ -780,6 +787,7 @@ function handleClient(ws) {
           if (m.cols) await fitWindow(current.target, ws, m.cols, m.rows);
           else unfitWindow(current.target, ws, 0);
           await current.tick().catch(() => {});
+          current.kick(); // that capture may be halfway through the app's redraw
           break;
         case 'fulllink': { // { id, url, i, n }: see Links.key → { type: 'fulllink', id, url or null }
           if (!current) throw new Error('open an agent first');

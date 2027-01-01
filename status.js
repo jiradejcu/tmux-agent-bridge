@@ -66,6 +66,17 @@ export function strongPrompt(text) {
   return STRONG_PROMPT.test(nonBlank(text).slice(-2).join('\n'));
 }
 
+// What the dialog at the bottom asks, to tell "still the same question" from a new one:
+// without the menu cursor, running timers, rules and line wrapping, which all change
+// while the same dialog stays up
+export function dialogKey(text) {
+  const lines = nonBlank(text);
+  const top = lines.findLastIndex((l) => /^\s*[─━═▔]{8,}/.test(l));
+  return lines.slice(top >= 0 && top >= lines.length - 40 ? top + 1 : -12).join('\n')
+    .replace(/\b\d+(\.\d+)?(ms|[smh])\b/g, '')
+    .replace(/[❯›▶●⏺─━╌═▔▁│┃\s]/g, '');
+}
+
 // One line for the home screen: the question when waiting, otherwise the last
 // meaningful output above the agent's input box and footer.
 export function summary(text, status) {
